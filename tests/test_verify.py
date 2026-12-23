@@ -1,5 +1,6 @@
 from irontranslator.adapter.generate import generate
 from irontranslator.drivers.fake import FakeDriver
+from irontranslator.errors import IronError
 from irontranslator.models import Contract, Policy, load, save
 from irontranslator.verify.suite import quarantine, verify
 
@@ -58,3 +59,34 @@ def test_a_field_with_its_own_format_is_not_a_broken_tool(contract, app):
     report = verify(contract, lambda *_: Formatted(app), allow_writes=True, settle=0.2)
     assert report.ok, report.markdown()
     assert "memo accept only certain formats" in next(c.detail for c in report.checks if c.kind == "round_trip")
+
+
+def test_only_the_check_that_failed_can_switch_a_tool_back_on(contract, app):
+    real = FakeDriver.set_value
+
+    class Stuck(FakeDriver):
+        def set_value(self, node, value):
+            if node.automation_id == "txtMemo":
+                raise IronError("ACTION_FAILED", "no")
+            real(self, node, value)
+
+    failed = verify(contract, lambda *_: Stuck(app), allow_writes=True, settle=0.2)
+    assert quarantine(contract, failed) == ["fill_entry"]
+    quarantine(contract, run(contract, app))  # without writing, nothing has been shown
+    assert not contract.capability("fill_entry").enabled
+    quarantine(contract, run(contract, app, allow_writes=True))
+    assert contract.capability("fill_entry").enabled
+
+
+def test_a_command_comes_back_when_its_screen_does(contract, app):
+    app.message("Smith, John", "Continue?")
+    report = run(contract, app)
+    assert "Smith" not in report.model_dump_json()
+    assert "clients_delete_client" in quarantine(contract, report)
+    app.dialogs.clear()
+    assert quarantine(contract, run(contract, app)) == [] and contract.capability("clients_delete_client").enabled
+
+
+def test_blocked_tools_are_left_alone(contract, app):
+    report = run(contract, app, allow_writes=True, blocked=["fill_entry", "read_preferences"])
+    assert report.ok and not {"fill_entry", "read_preferences"} & {c.target for c in report.checks if c.kind != "gate"}

@@ -10,13 +10,14 @@ from .models import Risk
 _ANYWHERE: list[tuple[Risk, str]] = [
     (
         Risk.EXTERNAL,
-        r"send|transmit|e-?file|submit|upload|publish|pay|payments?|transfer|fax|e-?mail to|print|post to|sync|"
-        r"purchase|buy|order now|export to web|share|refund|disburse|wire",
+        r"send|transmit|e-?file|submit|upload|publish|pay|payments?|transfer|fax|e-?mail|mail|print|post to|sync|"
+        r"purchase|buy|order now|export to web|share|refund|disburse|wire|release|checks|direct deposit",
     ),
     (
         Risk.DESTRUCTIVE,
-        r"delete|remove|erase|purge|void|wipe|reset|format|overwrite|discard|drop|uninstall|terminate|"
-        r"clear all|restore|rollback|reverse|(?:close|open|reopen) (?:year|period|month|quarter)",
+        r"delete|deletions?|remove|erase|purge|void|wipe|reset|format|overwrite|discard|drop|uninstall|terminate|"
+        r"clear all|restore|rollback|reverse|lock|unlock|(?:year|period|month|quarter)[- ]end clos(?:e|ing)|"
+        r"(?:close|open|reopen) (?:the |fiscal |tax |accounting |current )*(?:year|period|month|quarter)",
     ),
     (Risk.SESSION, r"exit|quit|log ?(out|off)|sign ?(out|off)|switch user|shut ?down|restart|sign ?in|log ?in"),
 ]
@@ -25,7 +26,7 @@ _ANYWHERE: list[tuple[Risk, str]] = [
 _FIRST: list[tuple[Risk, str]] = [
     (
         Risk.WRITE,
-        r"save|apply|ok|update|add|create|insert|import|post|commit|edit|modify|rename|paste|cut|copy|undo|redo|"
+        r"save|apply|ok|update|add|create|insert|import|post|commit|edit|modify|rename|paste|cut$|copy|undo|redo|"
         r"write|record|new|duplicate|merge|assign|approve|yes|finish|enter|replace|set",
     ),
     (
@@ -38,6 +39,9 @@ _FIRST: list[tuple[Risk, str]] = [
 _RULES = [(risk, re.compile(rf"\b(?:{words})\b", re.I)) for risk, words in _ANYWHERE]
 _RULES += [(risk, re.compile(rf"(?:{words})(?!\w)", re.I)) for risk, words in _FIRST]
 
+DISMISS = {"cancel", "close", "no", "back", "exit"}  # in a dialog, these leave it
+_JOINED = re.compile(r"\s*[,/&+;]\s*|\s+(?:and|then|or)\s+", re.I)
+
 SIGN_IN = re.compile(r"\b(sign|log) ?[io]n\b|\bpassword\b|\bauthenticat|\bcredential", re.I)
 
 SEVERITY = [Risk.READ, Risk.NAVIGATE, Risk.WRITE, Risk.UNKNOWN, Risk.SESSION, Risk.EXTERNAL, Risk.DESTRUCTIVE]
@@ -45,7 +49,12 @@ _NEEDS_APPROVAL = {Risk.DESTRUCTIVE, Risk.EXTERNAL, Risk.SESSION, Risk.UNKNOWN}
 
 
 def classify(label: str) -> Risk:
-    text = clean(label)
+    """The worst of the things a label promises: "Save and Close Batch" is two."""
+    parts = [p for p in _JOINED.split(clean(label)) if p.strip()]
+    return max(map(_classify, parts), key=SEVERITY.index, default=Risk.UNKNOWN)
+
+
+def _classify(text: str) -> Risk:
     for risk, rule in _RULES[: len(_ANYWHERE)]:
         if rule.search(text):
             return risk

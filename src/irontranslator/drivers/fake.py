@@ -7,7 +7,7 @@ from typing import Any
 
 from ..errors import IronError
 from ..safety import clean
-from .base import Node
+from .base import Node, menu_item
 
 
 class FakeApp:
@@ -27,6 +27,7 @@ class FakeApp:
         self.tables: dict[str, tuple[list[str], list[list[str]]]] = {}
         self.pressed: list[str] = []
         self.running = True
+        self.left: Callable[[str], None] = lambda field: None  # called when a control loses the focus
         self.finish: Callable[[], bool] = lambda: True  # called when the driver waits for the program
         self._next = 100
 
@@ -61,6 +62,7 @@ def table(automation_id: str, name: str = "") -> Node:
 class FakeDriver:
     def __init__(self, app: FakeApp):
         self.app = app
+        self.focused = ""
 
     def alive(self) -> bool:
         return self.app.running
@@ -76,7 +78,10 @@ class FakeDriver:
         front = self.app.dialogs[-1][0] if self.app.dialogs else 0  # as with real modal windows, only one is enabled
         return [
             main,
-            *(Node("Window", t, handle=h, enabled=h == front, rect=(0, 0, 320, 200)) for h, t, _ in self.app.dialogs),
+            *(
+                Node("Window", t, handle=h, owned=True, enabled=h == front, rect=(0, 0, 320, 200))
+                for h, t, _ in self.app.dialogs
+            ),
         ]
 
     def tree(self, window: Node) -> Node:
@@ -96,18 +101,20 @@ class FakeDriver:
                 else Node("MenuItem", m, patterns={"expand"})
                 for m, sub in self.app.menus.items()
             ]
-        if path[0] not in self.app.menus:
-            raise IronError("ELEMENT_NOT_FOUND", f"Menu '{path[0]}' was not found.")
-        return [Node("MenuItem", m, patterns={"invoke"}, ref=fn) for m, fn in self.app.menus[path[0]].items()]
+        submenu = menu_item(self.app.menus.items(), path[0], last=False)
+        return [Node("MenuItem", m, patterns={"invoke"}, ref=fn) for m, fn in submenu.items()]
 
     def invoke_menu(self, window: Node, path: list[str]) -> None:
-        item = next((n for n in self.menu(window, path[:-1]) if clean(n.name) == path[-1]), None)
-        if item is None:
-            raise IronError("ELEMENT_NOT_FOUND", f"Menu '{path[-1]}' was not found.")
+        item = menu_item(((n.name, n) for n in self.menu(window, path[:-1])), path[-1], last=True)
         self.app.pressed.append(clean(item.name))
         item.ref()
 
     def close_menus(self, window: Node) -> None: ...
+
+    def focus(self, node: Node) -> None:
+        left, self.focused = self.focused, node.automation_id
+        if left != self.focused:
+            self.app.left(left)
 
     def invoke(self, node: Node) -> None:
         if not node.enabled:
@@ -130,6 +137,7 @@ class FakeDriver:
             raise IronError("ACTION_FAILED", "Password fields are never written.")
         if node.role == "ComboBox" and value not in node.ref:
             raise IronError("ACTION_FAILED", f"'{value}' is not in the list.")
+        self.focus(node)
         self.app.values[node.automation_id] = value
 
     def options(self, node: Node) -> list[str]:

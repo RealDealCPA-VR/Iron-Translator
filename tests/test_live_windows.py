@@ -48,6 +48,8 @@ def test_com_from_registry_to_call(tmp_path):
     engine = Engine(contract, Policy(mode="read_write", approved=[tool.id]), connect=no_window)
     assert engine.call(tool.id, call)["result"] is True
     assert engine.call(tool.id, {**call, "FolderSpec": str(tmp_path / "no")})["result"] is False
+    tool.com["sha256"] = "another"  # the library was updated, though the program was not
+    assert engine.call(tool.id, call)["error"] == "VERSION_CHANGED"
     delete = contract.capability("com_scripting_file_system_object_delete_file")
     assert delete.risk == "destructive"
 
@@ -72,4 +74,4 @@ def test_an_sdk_library_in_the_install_folder(tmp_path):
         ("Vendor.Sdk.Clients", "Find", "method", ("clientId", "year")),
         ("Vendor.Sdk.Clients", "Count", "get", ()),
     }
-    assert found["data_file"].details == {"count": 1}
+    assert found["data_file"].evidence.startswith("1 file(s)")

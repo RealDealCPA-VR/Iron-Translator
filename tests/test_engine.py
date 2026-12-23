@@ -3,6 +3,7 @@ from datetime import datetime
 
 import pytest
 
+from irontranslator.drivers.base import Node
 from irontranslator.drivers.fake import FakeDriver, button, edit
 from irontranslator.errors import IronError
 from irontranslator.models import Policy, save
@@ -153,7 +154,7 @@ def test_a_slow_refusal_is_still_reported(contract, app):
 
 
 def test_an_unfinished_save_is_neither_a_success_nor_a_plain_failure(contract, app):
-    app.finish = lambda: False
+    app.finish = lambda: "Save" not in app.pressed
     result = engine(contract, app, mode="read_write").call("entry_save", SAVE)
     assert result["error"] == "OUTCOME_UNKNOWN" and "Do not repeat" in result["remediation"]
     assert app.pressed.count("Save") == 1
@@ -197,3 +198,99 @@ def test_status_explains_a_damaged_policy(contract, app, tmp_path):
     path.write_text('{"mode": "readwrite"}')
     status = Engine(contract, path, connect=lambda *_: FakeDriver(app), settle=0.2).status()
     assert status["error"] == "BAD_FILE" and "mode" in status["message"]
+
+
+def test_a_field_is_checked_again_when_the_focus_leaves_it(contract, app):
+    """Programs often correct or clear a value only then, after a first look has found it right."""
+    app.left = lambda field: app.values.update({field: ""}) if field == "txtClientId" else None
+    result = engine(contract, app, mode="read_write").call("entry_save", SAVE)
+    assert result["error"] == "READBACK_MISMATCH" and "Save" not in app.pressed
+
+
+def test_an_objection_to_a_value_is_passed_on_and_nothing_is_pressed(contract, app):
+    app.left = lambda field: app.message("Check", "No such client.") if field == "txtClientId" else None
+    result = engine(contract, app, mode="read_write").call("entry_save", SAVE)
+    assert result["error"] == "ACTION_FAILED" and result["context"]["messages"][0]["text"] == "No such client."
+    assert "Save" not in app.pressed and not app.dialogs
+
+
+def test_a_form_is_never_taken_for_a_message(contract, app):
+    form = [edit("PIN:", "pin"), button("OK", "ok", lambda: app.values.update(sent=True))]
+    app.message = lambda *_: app.open("Transmit to IRS", form)
+    result = engine(contract, app, mode="read_write").call("entry_save", {**SAVE, "client_id": "MUCH-TOO-LONG"})
+    assert "left_open" in result["messages"][0] and "sent" not in app.values
+
+
+def test_a_field_changed_by_another_one_stops_the_save(contract, app):
+    app.left = lambda field: app.values.update(txtName="") if field == "cboState" else None
+    call = {"client_id": "ZED", "name": "Zed Co", "state": "NY", "dry_run": False}
+    result = engine(contract, app, mode="read_write").call("entry_save", call)
+    assert (result["error"], result["context"]["field"]) == ("READBACK_MISMATCH", "name")
+    assert "Save" not in app.pressed
+
+
+def test_rows_carry_the_headings_shown_now(contract, app):
+    app.tables["lvClients"] = (["Name", "Client ID"], [["Acme Hardware", "ACME"]])
+    call = engine(contract, app).call
+    assert call("list_clients")["rows"] == [{"Client ID": "ACME", "Name": "Acme Hardware"}]
+    app.tables["lvClients"] = (["Amount", "Amount"], [["5.00", "7.00"]])
+    assert call("list_clients")["rows"] == [{"cells": ["5.00", "7.00"]}]
+
+
+def test_a_crash_during_a_save_is_not_a_success(contract, app):
+    app.left = lambda field: None
+    app.finish = lambda: "Save" not in app.pressed or setattr(app, "running", False) or True
+    result = engine(contract, app, mode="read_write").call("entry_save", SAVE)
+    assert result["error"] == "OUTCOME_UNKNOWN" and result["context"]["application_closed"]
+
+
+def test_an_unwritable_log_does_not_make_a_done_save_look_failed(contract, app, tmp_path):
+    e = Engine(contract, Policy(mode="read_write"), tmp_path, connect=lambda *_: FakeDriver(app), settle=0.2)
+    result = e.call("entry_save", SAVE)
+    assert result["success"] and "audit log" in result["audit_warning"]
+
+
+def test_two_clients_open_in_two_windows_are_not_mixed_up(contract, app):
+    class Two(FakeDriver):
+        twin = True
+
+        def windows(self):
+            main = super().windows()[0]
+            other = Node("Window", "Toolbox" if not self.twin else "Jones - Ledger", handle=2)
+            return [other, main]
+
+        def tree(self, window):
+            return Node("Window", "Toolbox") if window.handle == 2 and not self.twin else super().tree(main_of(self))
+
+    def main_of(driver):
+        return FakeDriver.windows(driver)[0]
+
+    driver = Two(app)
+    e = Engine(contract, Policy(), connect=lambda *_: driver, settle=0.2)
+    assert e.call("read_entry")["error"] == "ELEMENT_AMBIGUOUS"
+    driver.twin = False
+    assert e.call("read_entry")["success"]  # a floating toolbox is no reason to stop
+
+
+def test_a_program_file_that_moved_stops_writes(contract, app, monkeypatch):
+    monkeypatch.setattr(FakeDriver, "exe", lambda self: "C:/gone/ledger.exe")
+    e = engine(contract, app, mode="read_write")
+    assert e.call("entry_save", SAVE)["error"] == "VERSION_CHANGED"
+    assert "cannot be confirmed" in e.call("read_entry")["warning"]
+
+
+def test_a_program_that_returns_to_its_last_focused_tab_is_kept_on_the_right_one(contract, app):
+    """WPF does this each time its window comes to the front, which is what a write's first focus makes it do."""
+
+    class Restoring(FakeDriver):
+        home = 0
+
+        def focus(self, node):
+            if node.role == "TabItem":
+                self.home = node.ref
+            self.app.tab = self.home
+            super().focus(node)
+
+    driver = Restoring(app)
+    e = Engine(contract, Policy(mode="read_write"), connect=lambda *_: driver, settle=0.2)
+    assert e.call("entry_save", {**SAVE, "name": "A Co"})["success"]

@@ -14,9 +14,9 @@ import jsonschema
 
 from ..drivers.base import Driver, Node, poll
 from ..errors import IronError
-from ..identify import buttons, slug, status_text, texts
+from ..identify import flatten, slug, status_text, texts
 from ..mapping.build import approval_needed, is_read
-from ..models import Capability, Contract, Policy, load, now
+from ..models import Capability, Contract, Policy, Risk, load, now
 from ..safety import SIGN_IN
 from .navigate import Navigator
 
@@ -26,7 +26,9 @@ def windows_driver(contract: Contract, policy: Policy) -> Driver:
 
     try:
         return UiaDriver.attach(contract.app.exe)
-    except IronError:
+    except IronError as e:
+        if e.name != "APP_NOT_RUNNING":
+            raise
         if policy.allow_launch:
             return UiaDriver.launch(contract.app.exe, policy.launch_args)
         return UiaDriver.attach(Path(contract.app.exe).name)  # an update may have moved the program
@@ -87,10 +89,12 @@ class Engine:
 
     def version_note(self, exe: str) -> str:
         """Empty when this program is the one that was mapped."""
-        if not exe or not Path(exe).exists():
+        if not exe or not self.contract.app.sha256:
             return ""
         from ..discover.binary import identify, sha256
 
+        if not Path(exe).is_file():
+            return "The program's file has moved, so its version cannot be confirmed."
         if sha256(Path(exe)) == self.contract.app.sha256:
             return ""
         return (
@@ -179,9 +183,12 @@ class Engine:
             "error": result.get("error", ""),
             "ms": round(seconds * 1000),
         }
-        self.audit_file.parent.mkdir(parents=True, exist_ok=True)
-        with self.audit_file.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(entry) + "\n")
+        try:
+            self.audit_file.parent.mkdir(parents=True, exist_ok=True)
+            with self.audit_file.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(entry) + "\n")
+        except OSError as e:  # the action is done; an error now would invite the caller to do it again
+            result["audit_warning"] = f"This call could not be written to the audit log: {e.strerror}."
 
     def _ui_call(self, cap: Capability, args: dict[str, Any], dry_run: bool) -> dict[str, Any]:
         driver = self.driver()
@@ -192,7 +199,7 @@ class Engine:
         screen = self.contract.model.screen(cap.screen)
         result: dict[str, Any] = {"success": True}
         try:
-            nav.go(screen.entry if screen else [])
+            nav.go(screen.entry if screen else [], focus=not is_read(cap) and not dry_run)
             if cap.kind == "read":
                 nodes = nav.find_all([self._elements[s.element] for s in cap.steps])
                 result["fields"] = {s.param: driver.get_value(n) for s, n in zip(cap.steps, nodes, strict=True)}
@@ -222,9 +229,14 @@ class Engine:
     def _table(self, cap: Capability, args: dict, nav: Navigator, driver: Driver) -> dict[str, Any]:
         element = self._elements[cap.steps[0].element]
         limit, offset = args.get("limit", 100), args.get("offset", 0)
-        rows, total = driver.rows(nav.find(element), limit, offset)
-        columns = element.columns
-        shaped = [dict(zip(columns, r, strict=False)) if len(columns) >= len(r) > 0 else {"cells": r} for r in rows]
+        node = nav.find(element)
+        rows, total = driver.rows(node, limit, offset)
+        # The headings as they are now: a person can move columns, and an amount must not end up under another name.
+        columns = driver.columns(node)
+        named = len(set(columns)) == len(columns)
+        shaped = [
+            dict(zip(columns, r, strict=False)) if named and len(columns) >= len(r) else {"cells": r} for r in rows
+        ]
         return {
             "columns": columns,
             "rows": shaped,
@@ -252,17 +264,35 @@ class Engine:
 
     def _write(self, cap: Capability, args: dict, nav: Navigator, driver: Driver) -> dict[str, Any]:
         written = {}
-        for param, node, value in self._targets(cap, args, nav):
-            before = driver.get_value(node)
-            driver.set_value(node, value)
+
+        def check(param: str, node: Node, value: Any) -> Any:
             actual = driver.get_value(node)
             if actual != value and str(actual).strip() != str(value).strip():
                 raise IronError("READBACK_MISMATCH", f"'{param}' does not hold the value that was typed.", field=param)
-            written[param] = {"from": before, "to": actual}
+            return actual
+
+        known = {w.handle for w in driver.windows()}
+        targets = self._targets(cap, args, nav)
+        for param, node, value in targets:
+            before = driver.get_value(node)
+            driver.set_value(node, value)
+            written[param] = {"from": before, "to": check(param, node, value)}
         out: dict[str, Any] = {"dry_run": False, "written": written}
         press = next((self._elements[s.element] for s in cap.steps if s.op == "invoke"), None)
+        if press and press.role == "Button" and not press.visual_hash:
+            driver.focus(nav.find(press))
+        # The program may correct, refuse or clear a field when the focus leaves it. Look again before pressing.
+        if not driver.wait_idle(nav.window, self.patience):
+            raise IronError("NOT_RESPONDING", "The application stopped answering. Nothing was pressed.")
+        if any(w.handle not in known for w in driver.windows()):
+            raise IronError(
+                "ACTION_FAILED",
+                "The application objected to a value. Nothing was pressed.",
+                **self._aftermath(driver, nav, known),
+            )
+        for target in self._targets(cap, args, nav):  # setting one field can change another
+            check(*target)
         if press:
-            known = {w.handle for w in driver.windows()}
             nav.press(press)
             out["pressed"] = press.label
             try:
@@ -271,6 +301,8 @@ class Engine:
                 raise IronError(
                     "OUTCOME_UNKNOWN", f"'{press.label}' was pressed, but what followed could not be read: {e}"
                 ) from e
+            if out.get("application_closed") and cap.risk is not Risk.SESSION:
+                raise IronError("OUTCOME_UNKNOWN", f"The application closed after '{press.label}' was pressed.", **out)
         return out
 
     def _aftermath(self, driver: Driver, nav: Navigator, known: set[int]) -> dict[str, Any]:
@@ -284,10 +316,11 @@ class Engine:
         for window in reversed(found):
             tree = driver.tree(window)
             message = {"title": window.name, "text": " ".join(texts(tree))}
-            choices = buttons(tree)
+            controls = [f.node for f in flatten(tree)]
+            choices = [n for n in controls if n.role == "Button"]
             if SIGN_IN.search(window.name):
                 message["left_open"] = "It asks for a sign-in, which a person must complete."
-            elif len(choices) == 1 and slug(choices[0].name) in {"ok", "close"}:
+            elif len(controls) == len(choices) == 1 and slug(choices[0].name) in {"ok", "close"}:
                 driver.invoke(choices[0])
                 poll(lambda w=window: w.handle not in {x.handle for x in driver.windows()}, self.settle)
             else:
@@ -314,7 +347,7 @@ class Engine:
                 "plan": [{"call": cap.title, "arguments": sorted(args)}],
                 "note": "Nothing was called. Call again with dry_run false to do this.",
             }
-        self._require_version(self.version_note(self.contract.app.exe))
+        self._require_version(self.version_note(self.contract.app.exe) or _server_note(spec))
         import pythoncom
         import win32com.client
 
@@ -337,6 +370,16 @@ class Engine:
             detail = (e.excepinfo[2] if e.excepinfo else "") or e.strerror
             raise IronError("BACKEND_ERROR", f"{cap.title} failed: {detail}", hresult=e.hresult & 0xFFFFFFFF) from e
         return {"success": True, "dry_run": False, "result": _plain(value)}
+
+
+def _server_note(spec: dict) -> str:
+    """The class can live in a file of its own, with updates of its own."""
+    from ..discover.binary import sha256
+
+    path = Path(spec["server"])
+    if not spec["sha256"] or (path.is_file() and sha256(path) == spec["sha256"]):
+        return ""
+    return f"{path.name}, which provides {spec['progid']}, is not the file this adapter was made for."
 
 
 def _native(value: Any, schema: dict) -> Any:

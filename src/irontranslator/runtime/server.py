@@ -14,6 +14,7 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
 from .. import __version__
+from ..errors import IronError
 from ..mapping.build import is_read
 from ..models import Capability, Contract, Policy, Risk, load
 from .engine import Engine
@@ -56,7 +57,11 @@ def make_server(engine: Engine) -> Server:
             description=f"Is {app.name} running and ready? Shows mode, version changes and tools needing approval.",
             annotations=types.ToolAnnotations(read_only_hint=True),
         )
-        return types.ListToolsResult(tools=[status, *(tool(c) for c in engine.visible())])
+        try:
+            visible = engine.visible()
+        except IronError:  # an unreadable policy allows nothing, and the status tool says why
+            visible = []
+        return types.ListToolsResult(tools=[status, *map(tool, visible)])
 
     async def call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
         loop = asyncio.get_running_loop()

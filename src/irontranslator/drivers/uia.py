@@ -20,7 +20,7 @@ import psutil
 
 from ..errors import IronError
 from ..safety import clean
-from .base import Node, poll
+from .base import Node, menu_item, poll
 
 if sys.platform != "win32":  # pragma: no cover
     raise ImportError("The UI Automation driver needs Windows.")
@@ -70,12 +70,8 @@ PATTERNS = {
         U.UIA_IsItemContainerPatternAvailablePropertyId,
         U.IUIAutomationItemContainerPattern,
     ),
-    "legacy": (
-        U.UIA_LegacyIAccessiblePatternId,
-        U.UIA_IsLegacyIAccessiblePatternAvailablePropertyId,
-        U.IUIAutomationLegacyIAccessiblePattern,
-    ),
 }
+LEGACY = (U.UIA_LegacyIAccessiblePatternId, None, U.IUIAutomationLegacyIAccessiblePattern)  # what old controls offer
 ROW_ROLES = {"DataItem", "ListItem", "TreeItem"}
 # Nothing inside these belongs to the screen's structure: it is data, or the control's own plumbing.
 CLOSED = {
@@ -107,6 +103,8 @@ class UiaDriver:
         self.action_timeout = action_timeout
         self._proc = psutil.Process(pid)
         self._uia = comtypes.CoCreateInstance(U.CUIAutomation8._reg_clsid_, interface=U.IUIAutomation2)
+        # Otherwise even a read brings the program to the front, and what a person is typing lands in it.
+        self._uia.AutoSetFocus = False
         self._uia.ConnectionTimeout = 3000
         self._uia.TransactionTimeout = 8000
         self._level = self._request(U.TreeScope_Element | U.TreeScope_Children)
@@ -126,11 +124,12 @@ class UiaDriver:
             path = p.info["exe"]
             if path and (Path(path) == want or (by_name and Path(path).name.lower() == want.name.lower())):
                 found.append(p.info["pid"])
-        for pid in found:
-            driver = cls(pid)
-            if driver.windows():
-                return driver
-        raise IronError("APP_NOT_RUNNING", f"{want.name} is not running with a visible window.")
+        drivers = [d for d in map(cls, found) if d._hwnds()]
+        if len(drivers) > 1:  # they may have different companies or clients open
+            raise IronError("SEVERAL_COPIES", f"{len(drivers)} copies of {want.name} are running.")
+        if not drivers or not drivers[0].windows():
+            raise IronError("APP_NOT_RUNNING", f"{want.name} is not running with a visible window.")
+        return drivers[0]
 
     @classmethod
     def launch(cls, exe: str | Path, args: list[str] | None = None, wait: float = 20.0) -> UiaDriver:
@@ -141,8 +140,11 @@ class UiaDriver:
             if proc.poll() is not None:
                 raise IronError("APP_NOT_RUNNING", f"{exe.name} exited with code {proc.returncode} at start.")
             driver = cls(proc.pid)
-            if driver.windows():
-                return driver
+            try:
+                if driver.windows():
+                    return driver
+            except IronError:
+                pass  # its window is there, but it is still loading
             time.sleep(0.15)
         raise IronError("APP_NOT_RUNNING", f"{exe.name} showed no window within {wait:.0f} s.")
 
@@ -177,23 +179,36 @@ class UiaDriver:
         user32.EnumWindows(visit, None)
         return found
 
+    def _restore(self) -> None:
+        """A minimized window hides its controls. Bring it back behind the others, without taking the focus."""
+        small = [h for h in self._hwnds() if user32.IsIconic(ctypes.c_void_p(h))]
+        for h in small:
+            user32.ShowWindowAsync(ctypes.c_void_p(h), 4)  # SW_SHOWNOACTIVATE
+        if small:
+            poll(lambda: not any(user32.IsIconic(ctypes.c_void_p(h)) for h in small), 2)
+
     def windows(self) -> list[Node]:
+        self._restore()
         hwnds = self._hwnds()
         # An owned window (a dialog) comes after its owner; menus and tooltips are not windows to us.
         owned = {h: bool(user32.GetWindow(ctypes.c_void_p(h), 4)) for h in hwnds}
-        nodes = []
+        nodes, silent = [], 0
         for h in sorted(hwnds, key=lambda x: owned[x]):
             try:
                 node = self._node(self._uia.ElementFromHandleBuildCache(ctypes.c_void_p(h), self._shallow))
             except comtypes.COMError:
+                silent += 1
                 continue
             # Many old programs show message boxes with an empty title bar. A window with no title bar at all is
             # something else, such as an open WPF menu.
             titled = user32.GetWindowLongW(ctypes.c_void_p(h), -16) & 0x00C00000 == 0x00C00000  # WS_CAPTION
             if node.role in {"Window", "Pane"} and (node.name or titled):
                 # A window behind a modal one is disabled. Ask Windows: WPF still calls such a window enabled.
+                node.owned = owned[h]
                 node.enabled = bool(user32.IsWindowEnabled(ctypes.c_void_p(h)))
                 nodes.append(node)
+        if silent and not nodes and self.alive() and self._hwnds():
+            raise IronError("NOT_RESPONDING", "The application is not answering.")
         return nodes
 
     def tree(self, window: Node) -> Node:
@@ -227,7 +242,7 @@ class UiaDriver:
             name=el.CachedName or "",
             automation_id=auto_id,
             class_name=stable_class(el.CachedClassName or ""),
-            patterns={n for n, p in PATTERNS.items() if n != "legacy" and get(p[1])},
+            patterns={n for n, p in PATTERNS.items() if get(p[1])},
             enabled=bool(el.CachedIsEnabled),
             password=bool(el.CachedIsPassword),
             rect=(r.left, r.top, r.right - r.left, r.bottom - r.top),
@@ -238,7 +253,7 @@ class UiaDriver:
         return node
 
     def _pattern(self, node: Node, name: str) -> Any:
-        pattern_id, _, iface = PATTERNS[name]
+        pattern_id, _, iface = LEGACY if name == "legacy" else PATTERNS[name]
         raw = node.ref.GetCurrentPattern(pattern_id)
         if not raw:
             raise IronError("ACTION_FAILED", f"'{node.name}' does not support {name}.")
@@ -271,9 +286,7 @@ class UiaDriver:
         bars = [n for n in self.tree(window).walk() if n.role in {"MenuBar", "Menu"}]
         items = [n for bar in bars for c in bar.children for n in _top_items(c)]
         for name in path:
-            item = next((n for n in items if clean(n.name) == name), None)
-            if item is None:
-                raise IronError("ELEMENT_NOT_FOUND", f"Menu '{name}' was not found.", path=path)
+            item = menu_item(((n.name, n) for n in items), name, last=False)
             items = self._submenu(item)  # WinForms lists the items without opening the menu
             if not items and "expand" in item.patterns:  # only ever expand: this may be a command, not a menu
                 self._act(lambda it=item: self._pattern(it, "expand").Expand())
@@ -289,9 +302,7 @@ class UiaDriver:
         user32.SendMessageW(ctypes.c_void_p(hwnd), 0x0116, ctypes.c_void_p(handle), 0)  # WM_INITMENU
         items = _menu_items(handle)
         for name in path:
-            position = next((i for i, x in enumerate(items) if clean(x[0]) == name and x[2]), None)
-            if position is None:
-                raise IronError("ELEMENT_NOT_FOUND", f"Menu '{name}' was not found.", path=path)
+            position = menu_item(((x[0], i) for i, x in enumerate(items) if x[2]), name, last=False)
             sub = items[position][2]
             # The application fills in and enables items when it is told the menu is about to open.
             user32.SendMessageW(ctypes.c_void_p(hwnd), 0x0117, ctypes.c_void_p(sub), position)  # WM_INITMENUPOPUP
@@ -302,16 +313,12 @@ class UiaDriver:
         *parents, leaf = path
         classic = self._classic_menu(window, parents)
         if classic is not None:
-            item = next((x for x in classic if clean(x[0]) == leaf), None)
-            if item is None:
-                raise IronError("ELEMENT_NOT_FOUND", f"Menu '{' > '.join(path)}' was not found.", path=path)
+            item = menu_item(((x[0], x) for x in classic), leaf, last=True)
             if not item[3]:
                 raise IronError("ELEMENT_NOT_READY", f"Menu '{' > '.join(path)}' is disabled right now.")
             user32.PostMessageW(ctypes.c_void_p(window.ref.CachedNativeWindowHandle), 0x0111, item[1], 0)
             return
-        item = next((n for n in self.menu(window, parents) if clean(n.name) == leaf), None)
-        if item is None:
-            raise IronError("ELEMENT_NOT_FOUND", f"Menu '{' > '.join(path)}' was not found.", path=path)
+        item = menu_item(((n.name, n) for n in self.menu(window, parents)), leaf, last=True)
         self._require_enabled(item)
         if not parents or not window.class_name.startswith("WindowsForms"):
             self.invoke(item)
@@ -331,10 +338,11 @@ class UiaDriver:
         """Open menus until the last item of `path` is on screen, and return that item."""
 
         def shown(depth: int) -> Node | None:
-            items = self.menu(window, path[:depth])
-            return next((n for n in items if clean(n.name) == path[depth] and self._popup_at(n)), None)
+            named = ((n.name, n) for n in self.menu(window, path[:depth]))
+            node = menu_item(named, path[depth], last=depth == len(path) - 1)
+            return node if self._popup_at(node) else None
 
-        self.invoke(next(n for n in self.menu(window, []) if clean(n.name) == path[0]))
+        self.invoke(menu_item(((n.name, n) for n in self.menu(window, [])), path[0], last=False))
         for depth in range(1, len(path)):
             node = poll(lambda d=depth: shown(d), 1.0)
             if node is None or depth == len(path) - 1:
@@ -421,15 +429,41 @@ class UiaDriver:
         else:
             self._act(lambda: self._pattern(node, "legacy").DoDefaultAction())
 
+    def focus(self, node: Node) -> None:
+        """Many programs only take in a field's value when the focus moves on, so a write moves it as a person would."""
+        try:
+            self._act(node.ref.SetFocus)
+        except IronError as e:
+            if e.name == "OUTCOME_UNKNOWN":
+                raise  # not every control takes the focus, but a program that stops answering is a problem
+
     def select(self, node: Node) -> None:
         self._require_enabled(node)
+        if node.role == "TabItem" and self._switch_tab(node):
+            return
         self._act(lambda: self._pattern(node, "select").Select())
+
+    def _switch_tab(self, node: Node) -> bool:
+        """Windows' own tab strip can be asked to switch. Selecting a tab without the focus moves the strip only,
+        and leaves the old page showing."""
+        strip = self._node(self._uia.ControlViewWalker.GetParentElementBuildCache(node.ref, self._level))
+        if "systabcontrol32" not in strip.class_name.lower() or not strip.handle:
+            return False
+        hwnd = ctypes.c_void_p(strip.handle)
+        if user32.GetWindowLongW(hwnd, -16) & 0x100:  # TCS_BUTTONS: here the message would move the focus only
+            _post_click(strip.handle, node.rect)
+            return True
+        tabs = [e for e in _elements(strip.ref.GetCachedChildren()) if ROLES.get(e.CachedControlType) == "TabItem"]
+        index = next(i for i, e in enumerate(tabs) if self._uia.CompareElements(e, node.ref))
+        self._act(lambda: user32.SendMessageW(hwnd, 0x1330, index, 0))  # TCM_SETCURFOCUS
+        return True
 
     def get_value(self, node: Node) -> Any:
         if node.password:
             raise IronError("ACTION_FAILED", "Password fields are never read.")
         if "toggle" in node.patterns:
-            return self._pattern(node, "toggle").CurrentToggleState == U.ToggleState_On
+            state = self._pattern(node, "toggle").CurrentToggleState
+            return None if state == U.ToggleState_Indeterminate else state == U.ToggleState_On
         if "value" in node.patterns:
             text = self._pattern(node, "value").CurrentValue or ""
             # A rich edit box always ends its text with a paragraph mark that nobody typed.
@@ -447,6 +481,7 @@ class UiaDriver:
         if node.password:
             raise IronError("ACTION_FAILED", "Password fields are never written.")
         self._require_enabled(node)
+        self.focus(node)
         if node.role == "ComboBox":
             self._choose(node, str(value))
         elif "toggle" in node.patterns:

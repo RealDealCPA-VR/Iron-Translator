@@ -9,6 +9,7 @@ Decisions section says why things are the way they are.
 - Fail closed: unknown risk needs approval, writes default to a dry run, the default policy is read-only.
 - Exploration must not press anything that could change data. Extend `safety.py` and its tests, not the crawler.
 - Never record field values or rows in a map, a report or the audit log. Never touch password fields.
+- A write is not done until it is known to be: read back after the focus moves, and report `OUTCOME_UNKNOWN` otherwise.
 - When the real driver surprises you, teach `drivers/fake.py` the same behaviour and add an in-memory test.
 
 ## Commands

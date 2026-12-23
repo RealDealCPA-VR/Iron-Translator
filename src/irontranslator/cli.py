@@ -39,7 +39,7 @@ def _session(exe: Path, launch: bool, args: list[str] | None):
     try:
         yield driver
     finally:
-        if launch:
+        if launch and driver.alive():
             for window in reversed(driver.windows()):
                 driver.close_window(window)
 
@@ -188,8 +188,9 @@ def _verify(work: Path, driver, allow_writes: bool) -> bool:
     from .verify.suite import quarantine
     from .verify.suite import verify as run
 
-    contract = load(Contract, work / "contract.json")
-    report = run(contract, lambda *_: driver, allow_writes=allow_writes, live=driver is not None)
+    contract, policy_file = load(Contract, work / "contract.json"), work / "adapter" / "policy.json"
+    blocked = load(Policy, policy_file).blocked if policy_file.exists() else []
+    report = run(contract, lambda *_: driver, allow_writes, driver is not None, blocked=blocked)
     off = quarantine(contract, report)
     _store(work, contract)
     generate(contract, work / "adapter")
@@ -306,6 +307,9 @@ def accept(work: Work) -> None:
     if not pending.exists():
         raise typer.BadParameter("Nothing is waiting. Run `iron drift` first.")
     contract, report = load(Contract, pending), load(DriftReport, work / "reports" / "drift.json")
+    current = load(Contract, work / "contract.json")
+    if contract.revision != current.revision + 1:
+        raise typer.BadParameter("The contract has changed since. Run `iron drift` again.")
     doubtful = [m for m in report.matches if m.status == "review"]
     if doubtful:
         pairs = "\n".join(f"  --confirm {m.old}={m.new}" for m in doubtful)
@@ -313,6 +317,9 @@ def accept(work: Work) -> None:
             f"Settle these first. Run `iron drift` again with each one, leaving out what follows = if the control is "
             f"gone:\n{pairs}"
         )
+    for tool in contract.capabilities:
+        if now := current.capability(tool.id):  # `iron verify` may have switched it off since the comparison
+            tool.enabled, tool.disabled_reason = now.enabled, now.disabled_reason
     policy_file = work / "adapter" / "policy.json"
     withdrawn_now: set[str] = set()
     if policy_file.exists():

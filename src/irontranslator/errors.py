@@ -15,6 +15,8 @@ CODES = {
     "APP_NOT_RUNNING": (3001, "Start the application, sign in if needed, then call again."),
     "SIGN_IN_REQUIRED": (3002, "A person must sign in to the application. Iron Translator never handles credentials."),
     "BLOCKED_BY_WINDOW": (3003, "Close the open window in the application, then call again."),
+    "NOT_RESPONDING": (3004, "Wait for the application to finish or answer again, then call again."),
+    "SEVERAL_COPIES": (3005, "Close the extra copies of the application, so that it is clear which one to use."),
     "ELEMENT_NOT_FOUND": (4001, "The application may have changed. Run `iron drift`."),
     "ELEMENT_AMBIGUOUS": (4002, "More than one control matches. Run `iron drift`; the runtime never guesses."),
     "ELEMENT_NOT_READY": (4003, "The control is disabled or read-only in the application's current state."),

@@ -12,7 +12,8 @@ from irontranslator.explore.vision import SeenControl, add_controls, explore_wit
 from irontranslator.mapping.build import build_contract  # noqa: E402
 from irontranslator.mapping.enrich import Reply, ToolText, apply  # noqa: E402
 from irontranslator.models import Policy, Risk  # noqa: E402
-from irontranslator.pixels import dhash, distance  # noqa: E402
+from irontranslator.pixels import picture as look  # noqa: E402
+from irontranslator.pixels import same_picture  # noqa: E402
 from irontranslator.runtime.engine import Engine  # noqa: E402
 
 
@@ -142,13 +143,17 @@ def test_a_click_becomes_a_step_that_can_be_repeated(app):
     assert proposed.capability(tool.id).steps == tool.steps and "known only by sight" in report.notes[0]
 
 
-def test_hash_tolerates_noise_not_change():
-    a = picture().crop((90, 90, 190, 140))
-    assert (
-        distance(dhash(a), dhash(a.resize((99, 50))))
-        <= 8
-        < distance(dhash(a), dhash(picture(40).crop((90, 90, 190, 140))))
-    )
+def test_a_picture_tells_one_word_from_another_but_ignores_shading():
+    from PIL import Image, ImageDraw
+
+    def drawn(word, face=225):
+        image = Image.new("RGB", (80, 26), (face,) * 3)
+        ImageDraw.Draw(image).text((20, 7), word, fill="black")
+        return look(image)
+
+    words = ["Post", "Send", "Print", "Void", "Undo", "Pay", "Buy", "Post 1", "Post 2"]
+    assert all(same_picture(drawn(a), drawn(b)) == (a == b) for a in words for b in words)
+    assert same_picture(drawn("Post"), drawn("Post", face=240))
 
 
 def test_sight_only_fields_are_not_automated(app):

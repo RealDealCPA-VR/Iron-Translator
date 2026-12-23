@@ -19,7 +19,7 @@ from irontranslator.safety import classify, clean, needs_approval, safe_to_open
         ("Close Year", Risk.DESTRUCTIVE),
         ("Refresh List", Risk.READ),
         ("Submit Report", Risk.EXTERNAL),
-        ("Release Settings", Risk.UNKNOWN),  # a harmless noun does not vouch for the verb
+        ("Recast Settings", Risk.UNKNOWN),  # a harmless noun does not vouch for the verb
         ("Cancel", Risk.NAVIGATE),
         ("Cancel Order", Risk.UNKNOWN),
         ("Close Account", Risk.UNKNOWN),
@@ -56,3 +56,28 @@ def test_only_dialog_openers_without_risky_wording_are_explored(label, ok):
 def test_clean():
     assert clean("&Save As...\tCtrl+S") == "Save As"
     assert clean("R&&D:") == "R&D"
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Save and Email Invoice",
+        "Save and File Return",
+        "Approve and Release Checks",
+        "Cut Checks",
+        "Post and Close Fiscal Year",
+        "Update and Lock Period",
+        "Commit Deletion",
+        "Set Up Direct Deposit",
+        "View and Close Batch",
+        "Year-End Closing",
+        "Save/Transmit",
+    ],
+)
+def test_a_harmless_first_word_does_not_vouch_for_the_rest(label):
+    assert needs_approval(classify(label))
+
+
+@pytest.mark.parametrize("label", ["Save & New", "Find and Replace", "Save and Close", "Add/Edit"])
+def test_two_harmless_things_are_still_harmless(label):
+    assert not needs_approval(classify(label))

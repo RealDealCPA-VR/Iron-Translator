@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from ..models import Discovery, SdkFinding
-from .binary import identify, inspect_library
+from .binary import identify, inspect_library, sha256
 
 __all__ = ["discover", "identify", "rank"]
 
@@ -75,6 +75,9 @@ def discover(
         if own:
             findings += com.scan_url_protocols(home)
         findings += _typelibs(findings)
+        for f in findings:
+            if f.kind == "com" and Path(f.path).is_file():
+                f.details["sha256"] = sha256(Path(f.path))
     findings += _ports(exe)
     unique = {f.id: f for f in findings}
     result = Discovery(app=app, findings=list(unique.values()))
@@ -85,11 +88,11 @@ def discover(
 def _scan_files(root: Path, exe: Path, max_files: int, max_libraries: int) -> list[SdkFinding]:
     found: list[SdkFinding] = []
     libraries: list[Path] = []
-    data: dict[tuple[Path, str], list[Path]] = {}
+    data: Counter[str] = Counter()
     for path in _files(root, max_files):
         ext, low = path.suffix.lower(), path.name.lower()
         if ext in _DATA:
-            data.setdefault((path.parent, ext), []).append(path)
+            data[ext] += 1
         elif ext in (".tlb", ".olb"):
             found.append(
                 SdkFinding(
@@ -110,16 +113,15 @@ def _scan_files(root: Path, exe: Path, max_files: int, max_libraries: int) -> li
             )
         elif ext == ".dll" or (ext == ".exe" and path != exe):
             libraries.append(path)
-    # File names are enough here: never record what is inside a data file.
-    for (folder, ext), paths in data.items():
+    # A count is enough: the names of data files and their folders are often the names of clients.
+    for ext, count in data.items():
         found.append(
             SdkFinding(
-                id=f"data:{folder}:{ext}".lower(),
+                id=f"data:{root}:{ext}".lower(),
                 kind="data_file",
                 name=f"{_DATA[ext]} (*{ext})",
-                path=str(folder),
-                evidence=f"{len(paths)} file(s)",
-                details={"count": len(paths)},
+                path=str(root),
+                evidence=f"{count} file(s) in this folder and below",
             )
         )
     # Likely API libraries first, so a large install still reports the useful ones.

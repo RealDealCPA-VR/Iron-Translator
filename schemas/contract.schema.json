@@ -62,11 +62,6 @@
           "title": "Explored At",
           "type": "string"
         },
-        "policy": {
-          "default": "navigate",
-          "title": "Policy",
-          "type": "string"
-        },
         "screens": {
           "default": [],
           "items": {
@@ -343,7 +338,7 @@
         },
         "visual_hash": {
           "default": "",
-          "description": "dHash of the control's pixels, for vision-only controls",
+          "description": "How a control known only by sight looks",
           "title": "Visual Hash",
           "type": "string"
         }
@@ -511,11 +506,6 @@
           "title": "Params",
           "type": "array"
         },
-        "returns": {
-          "default": "any",
-          "title": "Returns",
-          "type": "string"
-        },
         "doc": {
           "default": "",
           "title": "Doc",
@@ -596,6 +586,7 @@
   "additionalProperties": false,
   "properties": {
     "schema_version": {
+      "const": "1.0",
       "default": "1.0",
       "title": "Schema Version",
       "type": "string"
@@ -633,11 +624,6 @@
       },
       "title": "Capabilities",
       "type": "array"
-    },
-    "fingerprint": {
-      "default": "",
-      "title": "Fingerprint",
-      "type": "string"
     }
   },
   "required": [

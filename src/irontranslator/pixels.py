@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+import base64
+import zlib
 from typing import Any
 
 
-def dhash(image: Any) -> str:
-    """64 bits that describe how a picture looks. Small rendering differences change few of them."""
-    small = image.convert("L").resize((9, 8))
-    px = list(small.tobytes())
-    bits = "".join("1" if px[r * 9 + c] > px[r * 9 + c + 1] else "0" for r in range(8) for c in range(8))
-    return f"{int(bits, 2):016x}"
+def picture(image: Any) -> str:
+    """Which pixels stand out from the background, at full size. "Post 1" and "Post 2" differ in a dozen pixels, so
+    anything smaller would take one for the other. The background's own shade does not count: it changes on hover."""
+    grey = image.convert("L")
+    shades = grey.histogram()
+    background = shades.index(max(shades))
+    ink = grey.point([255 if abs(v - background) > 48 else 0 for v in range(256)]).convert("1")
+    return f"{image.width}x{image.height}:{base64.b64encode(zlib.compress(ink.tobytes(), 9)).decode()}"
 
 
-def distance(a: str, b: str) -> int:
-    return (int(a, 16) ^ int(b, 16)).bit_count()
+def same_picture(a: str, b: str) -> bool:
+    if a.partition(":")[0] != b.partition(":")[0]:
+        return False
+    x, y = (int.from_bytes(zlib.decompress(base64.b64decode(p.partition(":")[2])), "big") for p in (a, b))
+    return (x ^ y).bit_count() <= 0.02 * (x | y).bit_count()
 
 
 def crop(image: Any, rect: list[float]) -> Any:

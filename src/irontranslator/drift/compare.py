@@ -11,9 +11,9 @@ from typing import Literal
 
 from pydantic import Field
 
-from ..identify import slug
+from ..identify import COMMAND_ROLES, slug, unique
 from ..mapping.build import approval_needed, build_contract
-from ..models import AppModel, Contract, Discovery, Element, Model, Policy, now
+from ..models import AppModel, Capability, Contract, Discovery, Element, Model, Policy, now
 from ..safety import SEVERITY
 
 HEAL, REVIEW, MARGIN = 0.70, 0.50, 0.08
@@ -162,7 +162,9 @@ def match(old: AppModel, new: AppModel, confirmed: dict[str, str] | None = None)
                 continue
             n = news[confirmed[ok]]
             result.append(
-                Match(old=ok, new=n.key, status="healed", changes=["confirmed by the operator", *_changes(o, n)])
+                Match(
+                    old=ok, new=n.key, status="healed", changes=["confirmed by the operator", *_changes(o, n, screens)]
+                )
             )
             continue
         if ok not in pairs:
@@ -170,10 +172,10 @@ def match(old: AppModel, new: AppModel, confirmed: dict[str, str] | None = None)
             continue
         nk, s, margin = pairs[ok]
         n = news[nk]
-        changes = _changes(o, n)
+        changes = _changes(o, n, screens)
         if not changes:
             status = "same"
-        elif s >= HEAL and margin >= MARGIN and o.risk == n.risk:
+        elif s >= HEAL and margin >= MARGIN and not any(c.startswith(_DOUBT) for c in changes):
             status = "healed"  # the wording still means the same thing, and nothing else comes close
         else:
             status = "review"
@@ -181,7 +183,12 @@ def match(old: AppModel, new: AppModel, confirmed: dict[str, str] | None = None)
     return result, screens
 
 
-def _changes(o: Element, n: Element) -> list[str]:
+# Changes that a person must settle, however alike the two controls look, and those that say little about identity.
+_DOUBT = ("risk", "moved", "place among")
+_QUIET = ("options", "columns", "group")
+
+
+def _changes(o: Element, n: Element, screens: dict[str, str]) -> list[str]:
     out = [
         f"{f}: '{getattr(o, f)}' -> '{getattr(n, f)}'"
         for f in ("automation_id", "label")
@@ -190,7 +197,12 @@ def _changes(o: Element, n: Element) -> list[str]:
     if o.risk != n.risk:
         out.append(f"risk: {o.risk} -> {n.risk}")
     if o.container != n.container:
-        out.append(f"container: {'/'.join(o.container)} -> {'/'.join(n.container)}")
+        what = "menu" if o.role == "MenuItem" else "group"
+        out.append(f"{what}: {'/'.join(o.container)} -> {'/'.join(n.container)}")
+    if screens.get(n.screen) != o.screen and o.role in COMMAND_ROLES:
+        out.append(f"moved: screen '{o.screen}' -> '{n.screen}'")
+    if not (o.automation_id and n.automation_id) and (o.index, o.siblings) != (n.index, n.siblings):
+        out.append(f"place among identical controls: {o.index + 1} of {o.siblings} -> {n.index + 1} of {n.siblings}")
     if o.columns != n.columns:
         out.append(f"columns: {o.columns} -> {n.columns}")
     if o.options != n.options:
@@ -217,7 +229,7 @@ def compare(
         app=contract.app.name,
         from_version=contract.app.version,
         to_version=model.app.version,
-        program_changed=contract.app.sha256 != model.app.sha256,
+        program_changed=contract.app.sha256 != model.app.sha256 or _servers(contract) != _servers(proposed),
         matches=matches,
         added=sorted(set(model.elements()) - {m.new for m in matches}),
         tools=_tool_changes(contract, proposed, changed),
@@ -276,18 +288,25 @@ def _carry_seen(old: AppModel, new: AppModel) -> AppModel:
 
 def _rematched(matches: list[Match]) -> set[str]:
     """Controls that are now a different-looking control, not just the same one with other choices or columns."""
-    quiet = ("options", "columns", "container")
     return {
-        m.old for m in matches if m.status in {"healed", "review"} and any(not c.startswith(quiet) for c in m.changes)
+        m.old for m in matches if m.status in {"healed", "review"} and any(not c.startswith(_QUIET) for c in m.changes)
     }
+
+
+def _relies_on(cap: Capability, contract: Contract) -> set[str]:
+    """Every control the tool touches, including those that lead to its screen."""
+    screen = contract.model.screen(cap.screen)
+    return {s.element for s in [*(screen.entry if screen else []), *cap.steps] if s.element}
 
 
 def withdrawn(policy: Policy, matches: list[Match], contract: Contract) -> list[str]:
     """Approval was given to a tool that used particular controls. If one of them was re-matched, ask again."""
     changed = _rematched(matches)
-    return [
-        a for a in policy.approved if not (c := contract.capability(a)) or any(s.element in changed for s in c.steps)
-    ]
+    return [a for a in policy.approved if not (c := contract.capability(a)) or _relies_on(c, contract) & changed]
+
+
+def _servers(contract: Contract) -> set[str]:
+    return {c.com["sha256"] for c in contract.capabilities if c.com}
 
 
 def _sdk_surface(d: Discovery) -> set[str]:
@@ -310,51 +329,54 @@ def _rebase(
     taken = set(alias.values())
     final: dict[str, str] = {}
     for key in model.elements():
-        name, n = alias.get(key, key), 2
-        while key not in alias and (name in taken or name in olds):
-            name, n = f"{key}~{n}", n + 1  # a new control must not inherit an old control's key
+        # A new control must not inherit an old control's key.
+        name = alias.get(key) or unique(key, taken | olds.keys(), "~")
         taken.add(name)
         final[key] = name
     for s in fresh.screens:
         s.id, s.parent = renamed[s.id], renamed.get(s.parent, s.parent)
         # An input name keeps its meaning for ever: never give a new field the name of one that is gone.
-        params = {e.param for e in olds.values() if e.screen == s.id}
+        params = {e.param for e in olds.values() if e.screen == s.id and e.param}
         for step in s.entry:
             step.element = final.get(step.element, step.element)
         for e in s.elements:
-            known = alias.get(e.key)
-            if known:
-                e.param = olds[known].param
-            elif e.param in params:
-                e.param = next(f"{e.param}_{i}" for i in range(2, 999) if f"{e.param}_{i}" not in params)
+            known = olds.get(alias.get(e.key, ""))
+            if known and known.screen == s.id:
+                e.param = known.param
+            elif e.param:  # new here, or moved in from another screen that had its own field of this name
+                e.param = unique(known.param if known else e.param, params)
                 params.add(e.param)
             e.key, e.screen = final[e.key], s.id
     out = build_contract(fresh, discovery)
     out.revision = contract.revision + 1
-    before = {(c.kind, c.backend, c.anchor): c for c in contract.capabilities}
+    before = {_identity(c): c for c in contract.capabilities}
     names = {c.id for c in contract.capabilities}
     pending = {alias[k] for k in doubtful}
-    plain = {(c.kind, c.anchor): c for c in build_contract(contract.model.model_copy(deep=True)).capabilities}
+    plain = {_identity(c): c for c in build_contract(contract.model.model_copy(deep=True)).capabilities}
     used: set[str] = set()
     for cap in out.capabilities:
-        old = before.get((cap.kind, cap.backend, cap.anchor))
+        old = before.get(_identity(cap))
         if old:
             cap.id = old.id
             cap.enabled, cap.disabled_reason = old.enabled, old.disabled_reason
-            made = plain.get((cap.kind, cap.anchor))  # what the wording alone gave; anything else came from enrichment
+            made = plain.get(_identity(cap))  # what the wording alone gave; anything else came from enrichment
             if made and (old.title, old.description) != (made.title, made.description):
                 cap.title, cap.description = old.title, old.description
             if made and old.risk != made.risk:
                 cap.risk = max(old.risk, cap.risk, key=SEVERITY.index)
         elif cap.id in names:
             cap.id = f"{cap.id}_v{out.revision}"  # never reuse a tool name for something else
-        while cap.id in used:
-            cap.id += "_2"
+        cap.id = unique(cap.id, used)
         used.add(cap.id)
-        waiting = [s.element for s in cap.steps if s.element in pending]
+        waiting = sorted(_relies_on(cap, out) & pending)
         if waiting:
             cap.enabled, cap.disabled_reason = False, f"settle {', '.join(waiting)} first"
-    return out.seal()
+    return out
+
+
+def _identity(cap: Capability) -> tuple[str, str, str]:
+    """A button stays the same tool when a field is added beside it, which turns a command into a submit."""
+    return "press" if cap.kind in {"command", "submit"} else cap.kind, cap.backend, cap.anchor
 
 
 def _tool_changes(old: Contract, new: Contract, moved: set[str]) -> list[ToolChange]:
@@ -377,7 +399,7 @@ def _tool_changes(old: Contract, new: Contract, moved: set[str]) -> list[ToolCha
             out.append(ToolChange(tool=c.id, change="inputs_removed", detail=", ".join(sorted(a - b)), breaking=True))
         if b - a:
             out.append(ToolChange(tool=c.id, change="inputs_added", detail=", ".join(sorted(b - a))))
-        touched = {s.element for s in c.steps} & moved
+        touched = _relies_on(c, old) & moved
         if touched:
             out.append(ToolChange(tool=c.id, change="relocated", detail=f"{len(touched)} control(s) re-matched"))
     known = {c.id for c in old.capabilities}

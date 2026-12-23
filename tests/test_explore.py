@@ -2,6 +2,7 @@ import pytest
 from conftest import explore, ledger
 
 from irontranslator.drivers.base import Node
+from irontranslator.drivers.fake import button, edit
 from irontranslator.errors import IronError
 from irontranslator.identify import flatten, resolve, slug
 from irontranslator.mapping.build import build_contract
@@ -128,3 +129,47 @@ def test_a_radio_button_can_only_be_chosen(app):
     contract = build_contract(explore(app))
     fill = next(c for c in contract.capabilities if c.kind == "fill" and "cash" in c.input_schema["properties"])
     assert fill.input_schema["properties"]["cash"]["enum"] == [True]
+
+
+def test_no_client_names_from_titles_or_recent_files(app):
+    app.menus["File"]["&1 C:\\Clients\\Jones, Mary 2024.tax"] = lambda: None
+    app.menus["File"]["2 Kowalski return"] = lambda: None
+    app.menus["File"]["Properties..."] = lambda: app.open(
+        "Properties for Smith, John 123-45-6789", [edit("Note:", "n")]
+    )
+    model = explore(app)
+    text = build_contract(model).model_dump_json()
+    assert not [w for w in ("Smith", "Jones", "Kowalski", "6789") if w in text]
+    assert model.screen("properties").title == "Properties"
+    assert any("2 menu item(s)" in n for n in model.notes)
+
+
+def test_a_dialogs_ok_is_as_risky_as_the_command_that_opened_it(app):
+    def ask(title):
+        return lambda: app.open(title, [edit("Password hint:", "h"), button("OK", "ok", lambda: None)])
+
+    app.menus["File"]["Reconcile..."] = ask("Reconcile")  # what it does is not clear
+    app.menus["File"]["View Batch..."] = ask("Transmit Batch")  # and here only the window says so
+    app.menus["File"]["Options..."] = ask("Options")
+    contract = build_contract(explore(app))
+    risk = {c.id: str(c.risk) for c in contract.capabilities if c.id.endswith("_ok")}
+    assert risk == {
+        "preferences_ok": "write",
+        "reconcile_ok": "unknown",
+        "view_batch_ok": "external",
+        "options_ok": "write",
+    }
+
+
+def test_the_menu_item_with_dots_is_never_confused_with_the_one_without(app):
+    app.menus["File"]["Recalculate"] = lambda: app.values.update(recalculated=True)
+    app.menus["File"]["Recalculate..."] = lambda: app.open("Recalculate", [edit("From:", "from")])
+    contract = build_contract(explore(app))
+    assert "recalculated" not in app.values and contract.model.screen("recalculate")
+    assert len([k for k in contract.model.elements() if "recalculate" in k]) == 3
+
+
+def test_a_button_whose_wording_changed_is_not_the_same_button():
+    root = Node("Window", children=[Node("Button", "Void Client", "btnSave")])
+    with pytest.raises(IronError):
+        resolve(Element(key="k", screen="main", role="Button", name="Save", automation_id="btnSave"), root)

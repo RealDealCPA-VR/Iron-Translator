@@ -1,5 +1,6 @@
 """The example WinForms application, driven for real, including through an MCP client."""
 
+import ctypes
 import json
 import sys
 from pathlib import Path
@@ -123,9 +124,11 @@ async def test_an_mcp_client_over_stdio(ledger):
         save(Policy(mode="read_write"), adapter / "policy.json")  # the operator's change applies without a restart
         saved = await client.call_tool("entry_save", write)
         assert not saved.is_error and saved.structured_content["status_bar"] == "Saved MCP1"
+        (adapter / "policy.json").write_text("{damaged")
+        assert [t.name for t in (await client.list_tools()).tools] == ["adapter_status"]
     log = [json.loads(line) for line in (adapter / "logs" / "audit.jsonl").read_text().splitlines()]
     assert [x["error"] for x in log] == ["", "READ_ONLY", ""] and "Via MCP" not in json.dumps(log)
-    assert load(Contract, adapter / "contract.json").fingerprint == contract.fingerprint
+    assert load(Contract, adapter / "contract.json") == contract
 
 
 def test_a_sign_in_window_is_left_for_a_person(ledger, tmp_path):
@@ -134,3 +137,31 @@ def test_a_sign_in_window_is_left_for_a_person(ledger, tmp_path):
         assert poll(lambda: len(driver.windows()) == 2, 2)
         assert engine(driver, contract).call("read_entry")["error"] == "SIGN_IN_REQUIRED"
         assert len(driver.windows()) == 2
+
+
+def test_a_minimized_window_is_restored_without_taking_the_focus(ledger, tmp_path):
+    driver, contract, folder = ledger
+    user32 = ctypes.windll.user32
+    window = ctypes.c_void_p(driver.windows()[0].handle)
+    with running(folder / "app" / "LegacyLedger.exe", "--data", str(tmp_path)) as other:
+        user32.ShowWindow(window, 6)
+        assert poll(lambda: user32.IsIconic(window), 2)
+        other.focus(other.windows()[0])
+        assert engine(driver, contract).call("list_clients")["success"] and not user32.IsIconic(window)
+        assert user32.GetForegroundWindow() != window.value
+
+
+def test_a_frozen_program_is_not_mistaken_for_a_closed_one(ledger):
+    driver, contract, _ = ledger
+    driver._proc.suspend()
+    try:
+        assert engine(driver, contract).call("read_entry")["error"] == "NOT_RESPONDING"
+    finally:
+        driver._proc.resume()
+    assert poll(lambda: engine(driver, contract).call("read_entry")["success"], 5)
+
+
+def test_two_copies_are_refused(ledger, tmp_path):
+    _, contract, folder = ledger
+    with running(folder / "app" / "LegacyLedger.exe", "--data", str(tmp_path)):
+        assert Engine(contract).call("read_entry")["error"] == "SEVERAL_COPIES"

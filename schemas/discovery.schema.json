@@ -143,11 +143,6 @@
           "title": "Params",
           "type": "array"
         },
-        "returns": {
-          "default": "any",
-          "title": "Returns",
-          "type": "string"
-        },
         "doc": {
           "default": "",
           "title": "Doc",

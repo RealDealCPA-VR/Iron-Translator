@@ -173,7 +173,8 @@ Verdict: breaking
 
 <sub>Shortened from the report.</sub>
 
-Nothing changes until you run `iron accept`. Tool names stay the same, so your agent's prompts keep working. If a
+Nothing changes until you run `iron accept`. Tool names stay the same, so your agent's prompts keep working. A doubtful
+match is never decided for you: settle it with `--confirm OLD=NEW`, or `--confirm OLD=` if the control is gone. If a
 re-matched control belonged to a tool you had approved, that approval is withdrawn and you are asked again. The exit code
 is 0 (compatible), 3 (needs review) or 4 (breaking), so a scheduled job can watch for updates.
 
@@ -181,12 +182,13 @@ is 0 (compatible), 3 (needs review) or 4 (breaking), so a scheduled job can watc
 
 - **Exploring is gentle.** It switches tabs, lists menus, and opens only dialogs whose label ends in "...". It closes
   them without pressing OK.
-- **Structure is kept, data is not.** Maps hold labels, column names and drop-down choices, never field values or rows.
+- **Structure is kept, data is not.** Maps hold labels, column names and drop-down choices, never field values, rows,
+  window titles or recently opened files.
 - **No credentials, ever.** Password fields are never read or written. A person signs in.
 - **The audit log** records which fields were used, not what was in them.
 - **No AI model is needed.** Exploring, building, verifying and running all happen on your computer.
 
-Drop-down choices can themselves be data, such as a list of client names. Look at `model.json` before you share a
+Drop-down choices and tab names can themselves be data, such as a list of clients. Look at `model.json` before you share a
 workspace. Git ignores `workspaces/` for this reason.
 
 ## Optional: let Claude help
@@ -207,12 +209,17 @@ Opus 5.6 requires 30-day data retention. If Claude declines a request, the API r
 
 ## Honest limits
 
-- **Early days.** It has been tested on the demo program (WinForms) and on Windows' own Character Map and Media Player.
-  The Claude features have been tested against a simulated API only.
+- **Early days.** It has been tested on small WinForms and WPF programs, including the demo, and on Windows' own
+  Character Map. It has not been tested on a commercial accounting or tax package. The Claude features have been tested
+  against a simulated API only.
 - **Windows only**, in a signed-in desktop session. A program that runs as administrator can only be driven by an
   Iron Translator that does too.
 - **Self-drawn grids can't be read.** Vision can find the buttons in them, but a field that can't be read back gets no
   tool.
+- **Date pickers get no tool.** Windows gives automation no way to type into them.
+- **Writing brings the program to the front,** because many programs save a field only when the focus leaves it. Do not
+  type during a write. Reading works in the background.
+- **One copy, one main window.** With two clients open side by side, calls stop rather than choose.
 - **ODBC drivers and data files are reported, not used.** No tools are generated for them yet.
 - **In-process COM classes must match Python's bitness.** Use 32-bit Python for a 32-bit SDK.
 - **The risk rules know English.** Labels in other languages count as unknown and need approval.

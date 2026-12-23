@@ -17,14 +17,14 @@ from anthropic import Anthropic, beta_tool
 from anthropic.tools.computer import BetaAbstractComputerToolset20260801, BetaScreenshotResult
 from pydantic import BaseModel, Field
 
+from .. import CLAUDE
 from ..drivers.base import Driver, Node
 from ..errors import IronError
-from ..identify import slug
+from ..identify import slug, unique
 from ..models import AppModel, Element, Risk, Screen, Step
-from ..pixels import crop, dhash, distance
+from ..pixels import crop, picture, same_picture
 from ..safety import classify, clean
 
-MODEL = "claude-opus-5-6"
 MAX_EDGE, MAX_PIXELS = 1568, 1_150_000
 
 PROMPT = """You are mapping the window of a legacy desktop application so that it can be automated.
@@ -103,7 +103,7 @@ class WindowDesktop(BetaAbstractComputerToolset20260801):
         fx, fy = coordinate[0] / self.scale / w, coordinate[1] / self.scale / h
         for e in self.model.elements().values():
             if e.visual_hash and e.rect[0] <= fx <= e.rect[0] + e.rect[2] and e.rect[1] <= fy <= e.rect[1] + e.rect[3]:
-                if distance(dhash(crop(self.image, e.rect)), e.visual_hash) <= 8:
+                if same_picture(picture(crop(self.image, e.rect)), e.visual_hash):
                     return e
         return None
 
@@ -132,10 +132,7 @@ def add_controls(model: AppModel, screen: Screen, image: Any, scale: float, seen
             model.notes.append(f"Seen on '{screen.title}' but not automatable without read-back: {c.kind} '{c.label}'.")
             continue
         rect = [round(v, 4) for v in (left / w, top / h, (right - left) / w, (bottom - top) / h)]
-        taken = {e.key for e in screen.elements}
-        key, n = f"{screen.id}/vision:{slug(c.label)}", 2
-        while key in taken:
-            key, n = f"{screen.id}/vision:{slug(c.label)}#{n}", n + 1
+        key = unique(f"{screen.id}/vision:{slug(c.label)}", {e.key for e in screen.elements}, "#")
         risk = classify(c.label)
         element = Element(
             key=key,
@@ -145,7 +142,7 @@ def add_controls(model: AppModel, screen: Screen, image: Any, scale: float, seen
             label=clean(c.label),
             rect=rect,
             class_name="vision",
-            visual_hash=dhash(crop(image, rect)),
+            visual_hash=picture(crop(image, rect)),
             risk=Risk.UNKNOWN if risk is Risk.NAVIGATE else risk,
         )
         screen.elements.append(element)
@@ -180,7 +177,7 @@ def explore_with_claude(
             return f"Recorded {desktop.record(seen)} control(s)."
 
         runner = (client or Anthropic()).beta.messages.tool_runner(
-            model=MODEL,
+            model=CLAUDE,
             max_tokens=16000,
             max_iterations=max_turns,
             output_config={"effort": "medium"},

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -12,8 +10,6 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .errors import IronError
-
-SCHEMA_VERSION = "1.0"
 
 
 def now() -> str:
@@ -66,7 +62,7 @@ class Element(Model):
     read_only: bool = False
     password: bool = False
     rect: list[float] = Field(default=[], description="x, y, width, height as fractions of the window")
-    visual_hash: str = Field(default="", description="dHash of the control's pixels, for vision-only controls")
+    visual_hash: str = Field(default="", description="How a control known only by sight looks")
 
 
 class Step(Model):
@@ -89,7 +85,6 @@ class Screen(Model):
 class AppModel(Model):
     app: AppIdentity
     explored_at: str = Field(default_factory=now)
-    policy: str = "navigate"
     screens: list[Screen] = []
     skipped: list[dict[str, str]] = Field(default=[], description="Controls exploration left alone, and why")
     notes: list[str] = []
@@ -113,7 +108,6 @@ class SdkMember(Model):
     name: str
     kind: Literal["method", "get", "put"] = "method"
     params: list[SdkParam] = []
-    returns: str = "any"
     doc: str = ""
 
 
@@ -170,26 +164,16 @@ class Capability(Model):
 
 
 class Contract(Model):
-    schema_version: str = SCHEMA_VERSION
+    schema_version: Literal["1.0"] = "1.0"
     revision: int = 1
     created_at: str = Field(default_factory=now)
     app: AppIdentity
     model: AppModel
     discovery: Discovery | None = None
     capabilities: list[Capability] = []
-    fingerprint: str = ""
 
     def capability(self, cap_id: str) -> Capability | None:
         return next((c for c in self.capabilities if c.id == cap_id), None)
-
-    def seal(self) -> Contract:
-        """Stamp the hash of the interface: what callers and locators depend on, not timestamps."""
-        body = {
-            "elements": [e.model_dump(exclude={"rect"}) for e in self.model.elements().values()],
-            "capabilities": [c.model_dump() for c in self.capabilities],
-        }
-        self.fingerprint = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
-        return self
 
 
 class Policy(Model):

@@ -32,13 +32,14 @@ from pathlib import Path
 
 import pytest
 
-from irontranslator.models import Contract, load
+from irontranslator.models import Contract, Policy, load
 from irontranslator.runtime.engine import windows_driver
 from irontranslator.verify.suite import verify
 
 CONTRACT = load(Contract, Path(__file__).parents[1] / "contract.json")
+BLOCKED = load(Policy, Path(__file__).parents[1] / "policy.json").blocked
 REPORT = verify(CONTRACT, windows_driver, live=os.environ.get("IRON_LIVE") == "1",
-                allow_writes=os.environ.get("IRON_WRITE") == "1")
+                allow_writes=os.environ.get("IRON_WRITE") == "1", blocked=BLOCKED)
 
 
 @pytest.mark.parametrize("check", REPORT.checks, ids=lambda c: c.id)
@@ -81,7 +82,7 @@ def tools_page(contract: Contract) -> str:
     lines = [
         f"# {contract.app.name} {contract.app.version}: tools",
         "",
-        f"Contract revision {contract.revision}, fingerprint `{contract.fingerprint[:12]}`.",
+        f"Contract revision {contract.revision}.",
         "",
         "| Tool | Does | Inputs | Access |",
         "|---|---|---|---|",

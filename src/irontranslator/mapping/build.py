@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from ..identify import FIELD_ROLES, TABLE_ROLES, slug
+from ..identify import COMMAND_ROLES, FIELD_ROLES, TABLE_ROLES, slug, unique
 from ..models import AppModel, Capability, Contract, Discovery, Element, Risk, Screen, SdkFinding, SdkMember, Step
-from ..safety import classify, needs_approval, opens_dialog
+from ..safety import DISMISS, classify, needs_approval, opens_dialog
 
-_DISMISS = {"cancel", "close", "no", "back", "exit"}
 _CONFIRM = {"ok", "yes", "apply", "finish", "done"}
 _JSON = {
     "integer": {"type": "integer"},
@@ -33,16 +32,13 @@ def build_contract(model: AppModel, discovery: Discovery | None = None) -> Contr
     if discovery:
         caps += _com_capabilities(discovery)
     contract.capabilities = _unique(caps)
-    return contract.seal()
+    return contract
 
 
 def _unique(caps: list[Capability]) -> list[Capability]:
     seen: set[str] = set()
     for cap in caps:
-        base, n = cap.id[:60], 2
-        cap.id = base
-        while cap.id in seen:
-            cap.id, n = f"{base}_{n}", n + 1
+        cap.id = unique(cap.id[:60], seen)
         seen.add(cap.id)
     return caps
 
@@ -52,7 +48,7 @@ def field_schema(e: Element, write: bool = False) -> dict:
     if e.role == "RadioButton" and write:
         schema = {"enum": [True]}  # it is cleared by choosing another one
     elif e.role in {"CheckBox", "RadioButton"}:
-        schema = {"type": "boolean"}
+        schema = {"type": "boolean"} if write else {"type": ["boolean", "null"]}  # null: a third, in-between state
     elif e.role in {"Spinner", "Slider"} and "range" in e.patterns:
         schema = {"type": "number"}
     else:
@@ -137,10 +133,10 @@ def _screen_capabilities(model: AppModel, screen: Screen) -> list[Capability]:
         )
     openers = {s.entry[-1].element for s in model.screens if s.kind == "dialog"}
     for e in screen.elements:
-        if e.role not in {"Button", "SplitButton", "Hyperlink", "MenuItem"} or e.key in openers:
+        if e.role not in COMMAND_ROLES or e.key in openers:
             continue
         words = slug(e.label)
-        if not words or (screen.kind == "dialog" and words in _DISMISS):
+        if not words or (screen.kind == "dialog" and words in DISMISS):
             continue
         acts_on_form = e.risk in {Risk.WRITE, Risk.EXTERNAL, Risk.UNKNOWN} or words in _CONFIRM
         if e.role == "Button" and not e.visual_hash and writable and acts_on_form:
@@ -228,7 +224,14 @@ def _com_capability(f: SdkFinding, progid: str, m: SdkMember) -> Capability:
         output_schema=_result(result={}),
         description=(m.doc or f"Call {m.name} on the COM class {progid}.") + " Needs the operator's approval.",
         steps=[Step(op="com_call")],
-        com={"progid": progid, "member": m.name, "kind": m.kind, "params": [p.name for p in m.params]},
+        com={
+            "progid": progid,
+            "member": m.name,
+            "kind": m.kind,
+            "params": [p.name for p in m.params],
+            "server": f.path,
+            "sha256": f.details.get("sha256", ""),
+        },
     )
 
 

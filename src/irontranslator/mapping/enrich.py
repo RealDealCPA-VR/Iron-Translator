@@ -10,11 +10,10 @@ import json
 from anthropic import Anthropic
 from pydantic import BaseModel
 
+from .. import CLAUDE
 from ..errors import IronError
 from ..models import Contract, Risk
 from ..safety import SEVERITY
-
-MODEL = "claude-opus-5-6"
 
 SYSTEM = """You document tools that operate a legacy desktop application through its screens. For each tool, write a \
 short title and a description of one or two sentences that tells an AI agent what the tool does in the business and \
@@ -51,7 +50,7 @@ def enrich(contract: Contract, client: Anthropic | None = None) -> list[str]:
         if c.backend == "ui"
     ]
     with (client or Anthropic()).beta.messages.stream(
-        model=MODEL,
+        model=CLAUDE,
         max_tokens=64000,
         output_config={"effort": "medium"},
         output_format=Reply,
@@ -83,5 +82,4 @@ def apply(contract: Contract, reply: Reply) -> list[str]:
             cap.risk = text.risk
             raised.append(cap.id)
         cap.title, cap.description = text.title[:120], text.description[:600]
-    contract.seal()
     return raised

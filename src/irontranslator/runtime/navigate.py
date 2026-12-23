@@ -8,13 +8,13 @@ from ..drivers.base import Driver, Node, poll
 from ..errors import IronError
 from ..identify import flatten, resolve
 from ..models import AppModel, Element, Step
-from ..pixels import crop, dhash, distance
+from ..pixels import crop, picture, same_picture
 from ..safety import SIGN_IN, clean
 
 
 class Navigator:
     def __init__(self, driver: Driver, model: AppModel, settle: float = 2.0):
-        self.driver, self.settle = driver, settle
+        self.driver, self.model, self.settle = driver, model, settle
         self.elements = model.elements()
         self.stack: list[Node] = [self.ready()]
 
@@ -27,7 +27,8 @@ class Navigator:
         windows = self.driver.windows()
         if not windows:
             raise IronError("APP_NOT_RUNNING", "The application has no visible window.")
-        main, others = windows[0], windows[1:]
+        main = self._main([w for w in windows if w.enabled and not w.owned]) or windows[0]
+        others = [w for w in windows if w is not main]
         front = others[-1] if others and not main.enabled else None
         for w in ([front] if front else []) + ([main] if not others else []):
             if SIGN_IN.search(w.name) or (w is front and any(f.node.password for f in flatten(self.driver.tree(w)))):
@@ -36,6 +37,26 @@ class Navigator:
             name = front.name if front else "a dialog"
             raise IronError("BLOCKED_BY_WINDOW", f"'{name}' is open in the application.", window=name)
         return main
+
+    def _main(self, windows: list[Node]) -> Node | None:
+        """Two clients can be open in two windows. Which one is in front must not decide where a write goes."""
+        if len(windows) < 2:
+            return None
+        fit = [w for w in windows if self._fits(w)]
+        if len(fit) > 1:
+            raise IronError("ELEMENT_AMBIGUOUS", f"{len(fit)} windows of this kind are open. Leave only one open.")
+        return fit[0] if fit else None
+
+    def _fits(self, window: Node) -> bool:
+        """Does this window have the controls that were mapped on the main one?"""
+        mapped = [e for e in self.model.screens[0].elements if not e.visual_hash] if self.model.screens else []
+        wanted = {(e.role, e.automation_id or e.name) for e in mapped if e.role != "MenuItem"}
+        if wanted:
+            here = {(f.node.role, f.node.automation_id or f.node.name) for f in flatten(self.driver.tree(window))}
+        else:
+            wanted = {e.container[0] if e.container else e.label for e in mapped}
+            here = {clean(n.name) for n in self.driver.menu(window, [])}
+        return len(wanted & here) * 2 > len(wanted)
 
     def element(self, key: str) -> Element:
         if key not in self.elements:
@@ -60,16 +81,21 @@ class Navigator:
 
     def look(self, element: Element) -> None:
         """A control known only by sight must still look the same, in the same place, before it is clicked."""
-        if distance(dhash(crop(self.driver.capture(self.window), element.rect)), element.visual_hash) > 8:
+        if not same_picture(picture(crop(self.driver.capture(self.window), element.rect)), element.visual_hash):
             raise IronError(
                 "ELEMENT_NOT_FOUND", f"'{element.label}' does not look the way it did.", element=element.key
             )
 
-    def go(self, steps: list[Step]) -> None:
+    def go(self, steps: list[Step], focus: bool = False) -> None:
+        """`focus`: also give each tab the focus, as a click would. A write needs this: some programs go back to the
+        tab that had the focus last whenever their window comes to the front."""
         for step in steps:
             element = self.element(step.element)
             if step.op == "select_tab":
-                self.driver.select(self.find(element))
+                tab = self.find(element)
+                self.driver.select(tab)
+                if focus:
+                    self.driver.focus(tab)
                 time.sleep(0.05)
             elif step.op == "open_dialog":
                 self.open_dialog(element)
@@ -85,7 +111,7 @@ class Navigator:
             x, y, w, h = element.rect
             self.driver.click_at(self.window, x + w / 2, y + h / 2)
         elif element.role == "MenuItem":
-            self.driver.invoke_menu(self.stack[0], [*element.container, clean(element.name)])
+            self.driver.invoke_menu(self.stack[0], [*element.container, element.name])
         else:
             self.driver.invoke(self.find(element))
 

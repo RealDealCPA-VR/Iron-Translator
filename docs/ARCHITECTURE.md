@@ -20,7 +20,7 @@ a fix to the runtime reaches every adapter. `schemas/` has the JSON Schemas of t
 
 | Path (`src/irontranslator/`) | Job |
 |---|---|
-| `models.py` | The files' data model, and the contract fingerprint |
+| `models.py` | The files' data model |
 | `safety.py` | Risk from wording, and what exploration may touch |
 | `identify.py` | Flatten a window into controls; find a mapped control again, exactly |
 | `drivers/base.py` | What a driver must do. `uia.py` is Windows; `fake.py` is an in-memory application for tests |
@@ -50,16 +50,33 @@ a fix to the runtime reaches every adapter. `schemas/` has the JSON Schemas of t
 **The runtime matches exactly; only `drift` matches loosely.** A near miss in a tax return is worse than an error. Loose
 matching happens where its result is a report that a person accepts.
 
-**Risk comes from wording and fails closed.** The most dangerous reading of a label wins, and an unrecognised one is
-`unknown`, which needs approval.
+**Risk comes from wording and fails closed.** A label is split at "and", commas and slashes, and its worst part counts.
+A harmless word counts only at the start: "Report" is safe in "Report Options", not in "Release Report". Anything else is
+`unknown`, which needs approval. OK in a dialog is as risky as the command that opened the dialog.
 
 **Buttons and menus are pressed with posted messages, not UI Automation's Invoke.** Invoke does not return while a modal
 dialog is open, and it blocks every later UI Automation call until it times out.
+
+**A write moves the focus; a read does not.** Many programs take in a field only when the focus leaves it, so a save
+without that can send the old value. The focus goes to the button first, every field is read again, and only then is the
+button pressed. A read must not take the focus, or what a person is typing elsewhere lands in the program.
+
+**What cannot be known is said.** A press whose result cannot be read, or a program that closes during a save, is
+`OUTCOME_UNKNOWN`: not a success, and not a failure that is safe to repeat.
+
+**A window is read level by level and stops at lists.** Reading a whole tree at once timed out on a list of 3,000 rows.
+Rows are fetched by page, and only when asked for.
 
 **Menus are read from the window's menu handle** where there is one, so they never have to open on screen.
 
 **Facts are read while a control is showing.** A list on a hidden tab reports no columns. Reading it later made the map
 depend on which tab was open.
+
+**An approval belongs to controls, not to a tool's name.** If any control the tool uses, or passes on its way, was
+re-matched in an update, the approval ends.
+
+**Titles stay out of the map.** A window's title often names the open client, so screens take the name of the program or
+of the command that opened them. Recently opened files are left out of menus, and reports hold error codes, not messages.
 
 **The policy file is read on every call.** Caching by timestamp missed a change saved within the same clock tick, so a
 revoked approval could linger.
@@ -78,16 +95,16 @@ meaningful.
 |---|---|
 | contract | Schemas are valid; every step points at a mapped control; no password fields |
 | gate | With the default policy, each tool that changes anything is refused before it reaches the program |
-| locate | Every mapped control is found, exactly once |
+| locate | Every mapped control is found, exactly once, by the same rules a call uses |
 | read | Every read tool works and matches its schema |
 | dry_run | The plan is made and no field changes |
 | round_trip | Only with `--allow-writes`: each field is written, read back and restored. Save is never pressed |
 
-A tool that fails is switched off in the contract. It comes back when it passes.
+A tool that fails is switched off in the contract. It comes back when it passes the check that it failed.
 
 ## Extending
 
 - **Another platform:** implement `drivers/base.py`. Everything above it works with nodes, not windows.
 - **Another route,** such as ODBC: add a finding in `discover/`, a `backend` in `models.py`, a mapper in
   `mapping/build.py`, and a branch in `Engine.call`. Keep the gate in front of it.
-- **More risk words, or another language:** `_WORDS` in `safety.py`. Add a case to `tests/test_safety.py`.
+- **More risk words, or another language:** `_ANYWHERE` and `_FIRST` in `safety.py`. Add a case to `tests/test_safety.py`.

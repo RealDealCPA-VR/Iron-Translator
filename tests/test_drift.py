@@ -2,7 +2,8 @@ import pytest
 from conftest import explore, ledger
 
 from irontranslator.drift.compare import carry_policy, compare, similarity
-from irontranslator.drivers.fake import FakeDriver
+from irontranslator.drivers.base import Node
+from irontranslator.drivers.fake import FakeDriver, button, edit
 from irontranslator.mapping.build import build_contract
 from irontranslator.models import Policy, Risk
 from irontranslator.runtime.engine import Engine
@@ -19,7 +20,7 @@ def upgraded(contract):
 def test_same_version_is_unchanged(contract):
     report, proposed = compare(contract, explore(ledger()))
     assert report.verdict == "unchanged" and not report.tools and not report.added
-    assert proposed.fingerprint == contract.fingerprint
+    assert proposed.capabilities == contract.capabilities and proposed.model.elements() == contract.model.elements()
 
 
 def test_similarity_separates_a_rename_from_a_different_field():
@@ -197,3 +198,77 @@ def _without_delete():
     build = app.build
     app.build = lambda a: [_without(n, "btnDelete") for n in build(a)]
     return explore(app, "2.0")
+
+
+def dialogs(*parts):
+    """The ledger, with these dialogs in its File menu: (menu text, controls)."""
+    app = ledger()
+    for text, *controls in parts:
+        app.menus["File"][text] = lambda t=text, c=controls: app.open(t.strip("."), list(c))
+    return app
+
+
+def press(name, automation_id):
+    return button(name, automation_id, lambda: None)
+
+
+def approved(tool, before, after):
+    policy = Policy(approved=[tool])
+    contract = build_contract(explore(before))
+    assert contract.capability(tool), [c.id for c in contract.capabilities]
+    report, proposed = compare(contract, explore(after, "2.0"), policy=policy)
+    return report, proposed, tool in carry_policy(policy, report, proposed).approved
+
+
+def test_an_approval_does_not_follow_a_button_to_another_dialog():
+    before = dialogs(("Edit Draft...", edit("Note:", "txtNote"), press("Delete", "btnDelete")))
+    after = dialogs(("Edit Client Master...", edit("Owner:", "txtOwner"), press("Delete", "btnDelete")))
+    assert not approved("edit_draft_delete", before, after)[2]
+
+
+def test_an_approval_does_not_follow_a_command_to_another_menu(contract):
+    before, after = ledger(), ledger()
+    before.menus = {**before.menus, "Client": {"Delete": lambda: None}}
+    after.menus = {**after.menus, "Client Database": {"Delete": lambda: None}}
+    assert not approved("client_delete", before, after)[2]
+
+
+def test_an_approval_ends_when_the_way_to_the_screen_changes():
+    controls = edit("Batch:", "txtBatch"), press("Purge", "btnPurge")
+    before, after = dialogs(("Edit Draft Batch...", *controls)), dialogs(("Edit Final Batch...", *controls))
+    assert not approved("edit_draft_batch_purge", before, after)[2]
+
+
+def test_identical_buttons_that_changed_places_must_be_settled():
+    def two(n):
+        app = ledger()
+        build = app.build
+        rows = [Node("Button", "Void", patterns={"invoke"}, rect=(10, 40 * i, 60, 20)) for i in range(3)]
+        app.build = lambda a: [*build(a), *rows[3 - n :]]
+        return app
+
+    report, _, kept = approved("ledger_void", two(2), two(3))
+    assert report.verdict != "unchanged" and not kept
+
+
+def test_a_raised_risk_survives_a_field_being_added(contract):
+    app = ledger()
+    app.menus["File"]["Post Batch..."] = lambda: app.open("Post Batch", [press("Post", "btnPost")])
+    contract = build_contract(explore(app))
+    tool = contract.capability("post_batch_post")
+    tool.risk = Risk.EXTERNAL
+    after = dialogs(("Post Batch...", edit("Memo:", "txtMemo"), press("Post", "btnPost")))
+    proposed = compare(contract, explore(after, "2.0"))[1].capability("post_batch_post")
+    assert (tool.kind, proposed.kind, proposed.risk) == ("command", "submit", Risk.EXTERNAL)
+
+
+def test_two_fields_never_share_one_input():
+    before = dialogs(
+        ("Payer...", edit("Name:", "txtPayer"), press("Save", "btnSavePayer")),
+        ("Payee...", edit("Name:", "txtPayee"), press("Save", "btnSavePayee")),
+    )
+    after = dialogs(("Payer...", edit("Name:", "txtPayer"), edit("Name:", "txtPayee"), press("Save", "btnSavePayer")))
+    contract = build_contract(explore(before))
+    tool = compare(contract, explore(after, "2.0"))[1].capability("payer_save")
+    params = [s.param for s in tool.steps if s.op == "set"]
+    assert sorted(params) == ["name", "name_2"] and set(params) < set(tool.input_schema["properties"])

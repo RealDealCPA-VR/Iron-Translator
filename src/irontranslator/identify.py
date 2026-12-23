@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Container
 from dataclasses import dataclass, field
 
 from .drivers.base import Node
@@ -44,6 +45,14 @@ def slug(text: str) -> str:
     text = "".join(c if c.isascii() or not c.isalnum() else f"u{ord(c):x}" for c in plain)
     text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", text)
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+
+
+def unique(name: str, taken: Container[str], sep: str = "_") -> str:
+    """`name`, or the first numbered form of it that is free."""
+    free, n = name, 2
+    while free in taken:
+        free, n = f"{name}{sep}{n}", n + 1
+    return free
 
 
 def flatten(root: Node) -> list[Flat]:
@@ -111,8 +120,8 @@ def resolve(element: Element, root: Node) -> Node:
     same_role = [f for f in flatten(root) if f.node.role == element.role]
     if element.automation_id:
         found = [f for f in same_role if f.node.automation_id == element.automation_id]
-        if element.automation_id.isdigit() and element.name:
-            # Win32 control numbers get reused between releases, so the wording must agree too.
+        if element.role in COMMAND_ROLES | {"TabItem"} or (element.automation_id.isdigit() and element.name):
+            # One button can say Save now and Void later, and Win32 control numbers get reused between releases.
             found = [f for f in found if clean(f.node.name) == clean(element.name)]
         if len(found) > 1:
             found = [f for f in found if f.container == element.container] or found
@@ -126,10 +135,6 @@ def resolve(element: Element, root: Node) -> Node:
     if len(found) > 1:
         raise IronError("ELEMENT_AMBIGUOUS", f"{len(found)} controls match '{element.label or element.key}'.", **where)
     return found[0].node
-
-
-def buttons(window: Node) -> list[Node]:
-    return [f.node for f in flatten(window) if f.node.role == "Button"]
 
 
 def texts(window: Node) -> list[str]:

@@ -63,7 +63,9 @@ def verify(
     allow_writes: bool = False,
     live: bool = True,
     settle: float = 2.0,
+    blocked: list[str] | None = None,
 ) -> Report:
+    """`blocked`: tools the operator has blocked. They are left alone here too."""
     report = Report(
         app=contract.app.name,
         version=contract.app.version,
@@ -77,9 +79,12 @@ def verify(
             detail = fn() or ""
             check.status, check.detail = ("skip", detail[5:]) if detail.startswith("skip:") else ("pass", detail)
         except IronError as e:
-            check.status, check.detail = "fail", f"{e.name}: {e.message}"
+            check.status, check.detail = "fail", _why(e.name, e.context)
         except AssertionError as e:
             check.status, check.detail = "fail", str(e)
+        except jsonschema.ValidationError as e:
+            where = ".".join(map(str, e.absolute_schema_path))
+            check.status, check.detail = "fail", f"The result does not fit its schema at {where}."
         report.checks.append(check)
 
     run("contract", "contract", lambda: _check_contract(contract))
@@ -94,20 +99,26 @@ def verify(
     for cap in contract.capabilities:
         if cap.disabled_reason.startswith(_REASON):
             cap.enabled = True  # give a tool that failed before the chance to pass
-    engine = Engine(contract, Policy(), connect=lambda *_: driver, settle=settle)
+    off = blocked or []
+    engine = Engine(contract, Policy(blocked=off), connect=lambda *_: driver, settle=settle)
+    writer = Engine(contract, Policy(mode="read_write", blocked=off), connect=lambda *_: driver, settle=settle)
     for screen in contract.model.screens:
         run("locate", screen.id, lambda s=screen: _check_locate(contract, driver, s, settle))
     for cap in contract.capabilities:
-        if cap.backend != "ui":
+        if cap.backend != "ui" or cap.id in off:
             continue
         if is_read(cap):
             run("read", cap.id, lambda c=cap: _check_read(engine, c))
         elif cap.kind in {"fill", "submit"} and not approval_needed(cap):
             run("dry_run", cap.id, lambda c=cap: _check_dry_run(contract, engine, c))
         if cap.kind == "fill" and allow_writes:
-            writer = Engine(contract, Policy(mode="read_write"), connect=lambda *_: driver, settle=settle)
-            run("round_trip", cap.id, lambda c=cap, w=writer: _check_round_trip(contract, w, c))
+            run("round_trip", cap.id, lambda c=cap: _check_round_trip(contract, writer, c))
     return report
+
+
+def _why(error: str, context: dict[str, Any]) -> str:
+    """The code and the control. A message can quote a window's title, which can name a client."""
+    return f"{error}: {context['element']}" if context.get("element") else error
 
 
 def _check_contract(contract: Contract) -> None:
@@ -165,7 +176,7 @@ def _check_locate(contract: Contract, driver: Driver, screen: Any, settle: float
 
 def _check_read(engine: Engine, cap: Capability) -> str:
     result = engine.call(cap.id, {"limit": 5} if cap.kind == "table" else {})
-    assert result["success"], f"{result.get('error')}: {result.get('message')}"
+    assert result["success"], _why(result.get("error", ""), result.get("context", {}))
     jsonschema.validate({**result, "fields": {}} if cap.kind == "read" else result, cap.output_schema)
     # Counts only: a report must not carry the application's data.
     return f"{result['total']} row(s)" if cap.kind == "table" else f"{len(result['fields'])} field(s)"
@@ -173,11 +184,11 @@ def _check_read(engine: Engine, cap: Capability) -> str:
 
 def _values(engine: Engine, contract: Contract, cap: Capability) -> dict[str, Any] | None:
     reader = next((c for c in contract.capabilities if c.kind == "read" and c.screen == cap.screen), None)
-    if reader is None:
+    if reader is None or reader.id in engine.policy.blocked:
         return None
     result = engine.call(reader.id)
     if not result["success"]:
-        raise IronError(result["error"], result["message"])
+        raise IronError(result["error"], result["message"], **result["context"])
     return result["fields"]
 
 
@@ -193,7 +204,7 @@ def _check_dry_run(contract: Contract, engine: Engine, cap: Capability) -> str:
         return "skip:no way to read the fields back"
     args = {k: _sample(v, before.get(k)) for k, v in cap.input_schema["properties"].items() if k != "dry_run"}
     result = engine.call(cap.id, args)
-    assert result["success"], f"{result.get('error')}: {result.get('message')}"
+    assert result["success"], _why(result.get("error", ""), result.get("context", {}))
     after = _values(engine, contract, cap)
     changed = [k for k in before if before[k] != after[k]]
     assert not changed, f"The dry run changed {changed}."
@@ -207,7 +218,7 @@ def _check_round_trip(contract: Contract, engine: Engine, cap: Capability) -> st
     failed, picky = [], []
     try:
         for param, schema in cap.input_schema["properties"].items():
-            if param != "dry_run":
+            if param != "dry_run" and original[param] is not None:  # an in-between state could not be put back
                 result = engine.call(cap.id, {param: _sample(schema, original[param]), "dry_run": False})
                 if result.get("error") == "READBACK_MISMATCH":
                     picky.append(param)  # it has a format of its own, and the runtime noticed: that is a pass
@@ -218,7 +229,8 @@ def _check_round_trip(contract: Contract, engine: Engine, cap: Capability) -> st
         restore = {
             s.param: original[s.param]
             for s in cap.steps
-            if not (elements[s.element].options and original[s.param] not in elements[s.element].options)
+            if original[s.param] is not None
+            and not (elements[s.element].options and original[s.param] not in elements[s.element].options)
         }
         for param, value in restore.items():  # one at a time, so one stubborn field does not strand the rest
             engine.call(cap.id, {param: value, "dry_run": False})
@@ -239,13 +251,14 @@ def quarantine(contract: Contract, report: Report) -> list[str]:
         for cap in contract.capabilities:
             if cap.id == c.target or (c.kind == "locate" and cap.screen == c.target and _uses(cap.steps)):
                 failed.setdefault(cap.id, f"{c.kind}: {c.detail}")
-    checked = {c.target for c in report.checks if c.kind in {"read", "dry_run", "round_trip"}}
+    passed = {(c.kind, c.target) for c in report.checks if c.status == "pass"}
     for cap in contract.capabilities:
         if cap.id in failed:
             cap.enabled, cap.disabled_reason = False, _REASON + failed[cap.id]
-        elif cap.disabled_reason.startswith(_REASON) and cap.id in checked:
-            cap.enabled, cap.disabled_reason = True, ""
-    contract.seal()
+        elif cap.disabled_reason.startswith(_REASON):
+            kind = cap.disabled_reason.removeprefix(_REASON).partition(":")[0]  # only the same check can clear it
+            if {(kind, cap.id), (kind, cap.screen)} & passed:
+                cap.enabled, cap.disabled_reason = True, ""
     return sorted(failed)
 
 

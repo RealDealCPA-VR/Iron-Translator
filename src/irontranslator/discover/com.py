@@ -163,7 +163,7 @@ def read_typelib(path: str, limit: int = 600) -> tuple[list[SdkMember], dict]:
                 ),
                 "",
             )
-            classes[name] = {"interface": default, "clsid": str(attr.iid), "creatable": bool(attr.wTypeFlags & 2)}
+            classes[name] = {"interface": default, "clsid": str(attr.iid)}
         elif attr.typekind == pythoncom.TKIND_DISPATCH:
             for f in range(attr.cFuncs):
                 if len(members) >= limit:
@@ -188,7 +188,6 @@ def read_typelib(path: str, limit: int = 600) -> tuple[list[SdkMember], dict]:
                         name=names[0],
                         kind=kind,
                         params=params,
-                        returns=_type(desc.rettype[0]),
                         doc=info.GetDocumentation(desc.memid)[1] or "",
                     )
                 )
