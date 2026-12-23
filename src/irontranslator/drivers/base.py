@@ -1,0 +1,75 @@
+"""What a UI driver must do. The Windows driver and the in-memory test driver behave the same way."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+
+@dataclass
+class Node:
+    """A live control. `ref` belongs to the driver that produced it and is valid only for a moment."""
+
+    role: str
+    name: str = ""
+    automation_id: str = ""
+    class_name: str = ""
+    patterns: set[str] = field(default_factory=set)
+    enabled: bool = True
+    offscreen: bool = False
+    password: bool = False
+    read_only: bool = False
+    rect: tuple[int, int, int, int] = (0, 0, 0, 0)  # x, y, width, height
+    children: list[Node] = field(default_factory=list)
+    ref: Any = None
+    handle: int = 0  # identifies a window while it is open
+
+    def walk(self) -> Iterator[Node]:
+        yield self
+        for child in self.children:
+            yield from child.walk()
+
+
+class Driver(Protocol):
+    def windows(self) -> list[Node]:
+        """Top-level and owned windows of the application, main window first. Children are not loaded."""
+
+    def tree(self, window: Node) -> Node: ...
+
+    def menu(self, window: Node, path: list[str]) -> list[Node]:
+        """Items of the menu at `path`; the menu bar itself when `path` is empty."""
+
+    def invoke_menu(self, window: Node, path: list[str]) -> None: ...
+
+    def close_menus(self, window: Node) -> None: ...
+
+    def invoke(self, node: Node) -> None: ...
+
+    def select(self, node: Node) -> None: ...
+
+    def get_value(self, node: Node) -> Any: ...
+
+    def set_value(self, node: Node, value: Any) -> None: ...
+
+    def options(self, node: Node) -> list[str]: ...
+
+    def columns(self, node: Node) -> list[str]: ...
+
+    def rows(self, node: Node, limit: int, offset: int) -> tuple[list[list[str]], int]: ...
+
+    def close_window(self, window: Node) -> None: ...
+
+    def capture(self, window: Node) -> Any:
+        """A PIL image of the window only, never of the rest of the desktop."""
+
+    def click_at(self, window: Node, fx: float, fy: float, button: str = "left", count: int = 1) -> None: ...
+
+    def type_text(self, window: Node, text: str) -> None: ...
+
+    def press(self, window: Node, keys: str) -> None: ...
+
+    def alive(self) -> bool: ...
+
+    def exe(self) -> str:
+        """Path of the running program, or an empty string if there is none."""

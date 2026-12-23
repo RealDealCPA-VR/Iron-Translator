@@ -1,0 +1,52 @@
+{
+  "additionalProperties": false,
+  "description": "The operator's decisions for one adapter. Read by the runtime on every call.",
+  "properties": {
+    "mode": {
+      "default": "read_only",
+      "enum": [
+        "read_only",
+        "read_write"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "approved": {
+      "default": [],
+      "description": "Destructive, external, session, unknown and SDK tools allowed",
+      "items": {
+        "type": "string"
+      },
+      "title": "Approved",
+      "type": "array"
+    },
+    "blocked": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Blocked",
+      "type": "array"
+    },
+    "allow_launch": {
+      "default": false,
+      "title": "Allow Launch",
+      "type": "boolean"
+    },
+    "launch_args": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Launch Args",
+      "type": "array"
+    },
+    "allow_version_mismatch": {
+      "default": false,
+      "title": "Allow Version Mismatch",
+      "type": "boolean"
+    }
+  },
+  "title": "Policy",
+  "type": "object"
+}

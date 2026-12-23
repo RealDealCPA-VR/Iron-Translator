@@ -1,0 +1,225 @@
+{
+  "$defs": {
+    "AppIdentity": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "exe": {
+          "title": "Exe",
+          "type": "string"
+        },
+        "version": {
+          "default": "",
+          "title": "Version",
+          "type": "string"
+        },
+        "product": {
+          "default": "",
+          "title": "Product",
+          "type": "string"
+        },
+        "company": {
+          "default": "",
+          "title": "Company",
+          "type": "string"
+        },
+        "sha256": {
+          "default": "",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "bitness": {
+          "default": 0,
+          "title": "Bitness",
+          "type": "integer"
+        },
+        "toolkits": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Toolkits",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "exe"
+      ],
+      "title": "AppIdentity",
+      "type": "object"
+    },
+    "SdkFinding": {
+      "additionalProperties": false,
+      "description": "An integration route found on the machine, with the evidence for it.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "com",
+            "typelib",
+            "dotnet",
+            "native_dll",
+            "odbc_driver",
+            "odbc_dsn",
+            "url_protocol",
+            "local_port",
+            "cli",
+            "data_file",
+            "documentation"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "path": {
+          "default": "",
+          "title": "Path",
+          "type": "string"
+        },
+        "evidence": {
+          "default": "",
+          "title": "Evidence",
+          "type": "string"
+        },
+        "details": {
+          "additionalProperties": true,
+          "default": {},
+          "title": "Details",
+          "type": "object"
+        },
+        "members": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SdkMember"
+          },
+          "title": "Members",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "name"
+      ],
+      "title": "SdkFinding",
+      "type": "object"
+    },
+    "SdkMember": {
+      "additionalProperties": false,
+      "properties": {
+        "interface": {
+          "title": "Interface",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "kind": {
+          "default": "method",
+          "enum": [
+            "method",
+            "get",
+            "put"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "params": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SdkParam"
+          },
+          "title": "Params",
+          "type": "array"
+        },
+        "returns": {
+          "default": "any",
+          "title": "Returns",
+          "type": "string"
+        },
+        "doc": {
+          "default": "",
+          "title": "Doc",
+          "type": "string"
+        }
+      },
+      "required": [
+        "interface",
+        "name"
+      ],
+      "title": "SdkMember",
+      "type": "object"
+    },
+    "SdkParam": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "default": "any",
+          "title": "Type",
+          "type": "string"
+        },
+        "optional": {
+          "default": false,
+          "title": "Optional",
+          "type": "boolean"
+        },
+        "out": {
+          "default": false,
+          "title": "Out",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "SdkParam",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "app": {
+      "$ref": "#/$defs/AppIdentity"
+    },
+    "scanned_at": {
+      "title": "Scanned At",
+      "type": "string"
+    },
+    "findings": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/SdkFinding"
+      },
+      "title": "Findings",
+      "type": "array"
+    },
+    "recommendation": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Recommendation",
+      "type": "array"
+    }
+  },
+  "required": [
+    "app"
+  ],
+  "title": "Discovery",
+  "type": "object"
+}

@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+# Workspaces hold maps of real applications; keep them out of the repo.
+workspaces/
+examples/legacy_ledger/bin/
+.env

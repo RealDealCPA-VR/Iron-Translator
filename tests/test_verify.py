@@ -1,0 +1,48 @@
+from irontranslator.adapter.generate import generate
+from irontranslator.drivers.fake import FakeDriver
+from irontranslator.models import Contract, Policy, load, save
+from irontranslator.verify.suite import quarantine, verify
+
+
+def run(contract, app, **kw):
+    return verify(contract, lambda *_: FakeDriver(app), settle=0.2, **kw)
+
+
+def test_everything_passes_and_nothing_changes(contract, app):
+    values, rows = dict(app.values), list(app.tables["lvClients"][1])
+    report = run(contract, app)
+    assert report.ok, report.markdown()
+    assert {c.kind for c in report.checks} == {"contract", "gate", "locate", "read", "dry_run"}
+    assert app.values == values and app.tables["lvClients"][1] == rows
+
+
+def test_round_trip_restores_fields(contract, app):
+    app.values.update(txtClientId="KEEP", txtName="Keep Co", chkActive=True)
+    report = run(contract, app, allow_writes=True)
+    assert report.ok, report.markdown()
+    assert (app.values["txtClientId"], app.values["txtName"], app.values["chkActive"]) == ("KEEP", "Keep Co", True)
+    assert "Save" not in app.pressed
+
+
+def test_reports_carry_no_data(contract, app):
+    app.values["txtName"] = "PRIVATE"
+    report = run(contract, app)
+    assert "PRIVATE" not in report.model_dump_json() and "Acme" not in report.model_dump_json()
+
+
+def test_a_broken_tool_is_switched_off_and_can_recover(contract, app):
+    contract.model.elements()["entry/edit:txt_name"].automation_id = "wrong"
+    off = quarantine(contract, run(contract, app))
+    assert {"read_entry", "fill_entry", "entry_save"} <= set(off) and "list_clients" not in off
+    contract.model.elements()["entry/edit:txt_name"].automation_id = "txtName"
+    assert quarantine(contract, run(contract, app)) == []
+    assert contract.capability("read_entry").enabled
+
+
+def test_regenerating_keeps_the_operators_policy(contract, tmp_path):
+    generate(contract, tmp_path)
+    save(Policy(mode="read_write"), tmp_path / "policy.json")
+    generate(contract, tmp_path)
+    assert load(Policy, tmp_path / "policy.json").mode == "read_write"
+    assert load(Contract, tmp_path / "contract.json") == contract
+    compile((tmp_path / "server.py").read_text(), "server.py", "exec")

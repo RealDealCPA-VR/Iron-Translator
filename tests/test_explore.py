@@ -1,0 +1,90 @@
+import pytest
+from conftest import explore, ledger
+
+from irontranslator.drivers.base import Node
+from irontranslator.errors import IronError
+from irontranslator.identify import flatten, resolve
+from irontranslator.models import Element
+
+
+def test_maps_tabs_menus_and_dialogs(app):
+    model = explore(app)
+    assert [(s.id, s.kind) for s in model.screens] == [
+        ("main", "main"),
+        ("clients", "tab"),
+        ("entry", "tab"),
+        ("preferences", "dialog"),
+    ]
+    assert [e.param for e in model.screen("entry").elements if e.param] == [
+        "client_id",
+        "name",
+        "state",
+        "memo",
+        "active",
+    ]
+    assert model.elements()["entry/combobox:cbo_state"].options == ["CA", "NY"]
+
+
+@pytest.mark.parametrize("tab", [0, 1])
+def test_the_map_does_not_depend_on_the_tab_the_user_left_open(app, tab):
+    app.tab = tab
+    assert explore(app).screen("clients").elements[0].columns == ["Client ID", "Name"]
+    assert app.tab == tab  # and it goes back there
+
+
+def test_presses_nothing_risky(app):
+    explore(app)
+    assert app.pressed == ["Preferences"]
+    assert app.running and not app.dialogs
+    assert "deleted" not in app.values and "sent" not in app.values
+
+
+def test_records_structure_but_no_data(app):
+    app.values.update(txtName="SECRET NAME", txtClientId="S-999")
+    text = explore(app).model_dump_json()
+    for private in ("SECRET NAME", "S-999", "Acme", "Bolt", "Smith"):
+        assert private not in text
+
+
+def test_a_field_named_by_its_own_value_is_not_recorded():
+    app = ledger()
+    build = app.build
+    app.build = lambda a: [*build(a), Node("Edit", "123-45-6789", "txtSsn", patterns={"value"})]
+    app.values["txtSsn"] = "123-45-6789"
+    model = explore(app)
+    assert "123-45-6789" not in model.model_dump_json()
+    assert model.elements()["main/edit:txt_ssn"].param == "ssn"
+
+
+def test_open_dialog_stops_exploration(app):
+    app.message("Update available", "Install now?")
+    with pytest.raises(IronError) as e:
+        explore(app)
+    assert e.value.name == "BLOCKED_BY_WINDOW"
+
+
+def test_resolve_never_guesses():
+    root = Node("Window", children=[Node("Button", "Go", "a"), Node("Button", "Go", "b")])
+    assert (
+        resolve(Element(key="k", screen="main", role="Button", name="Go", automation_id="b"), root).automation_id == "b"
+    )
+    for element, error in [
+        (Element(key="k", screen="main", role="Button", name="Go", automation_id="c"), "ELEMENT_NOT_FOUND"),
+        (Element(key="k", screen="main", role="Button", name="Go"), "ELEMENT_AMBIGUOUS"),
+    ]:
+        with pytest.raises(IronError) as e:
+            resolve(element, root)
+        assert e.value.name == error
+
+
+def test_a_reused_win32_control_number_is_not_the_same_control():
+    root = Node("Window", children=[Node("Button", "Delete", "102")])
+    with pytest.raises(IronError):
+        resolve(Element(key="k", screen="main", role="Button", name="Save", automation_id="102"), root)
+
+
+def test_unnamed_fields_take_the_label_beside_them():
+    root = Node(
+        "Window", children=[Node("Text", "Phone:", rect=(10, 10, 60, 20)), Node("Edit", rect=(80, 10, 100, 20))]
+    )
+    assert flatten(root)[0].label == "Phone"

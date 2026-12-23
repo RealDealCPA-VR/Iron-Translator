@@ -1,0 +1,659 @@
+{
+  "$defs": {
+    "AppIdentity": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "exe": {
+          "title": "Exe",
+          "type": "string"
+        },
+        "version": {
+          "default": "",
+          "title": "Version",
+          "type": "string"
+        },
+        "product": {
+          "default": "",
+          "title": "Product",
+          "type": "string"
+        },
+        "company": {
+          "default": "",
+          "title": "Company",
+          "type": "string"
+        },
+        "sha256": {
+          "default": "",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "bitness": {
+          "default": 0,
+          "title": "Bitness",
+          "type": "integer"
+        },
+        "toolkits": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Toolkits",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "exe"
+      ],
+      "title": "AppIdentity",
+      "type": "object"
+    },
+    "AppModel": {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/AppIdentity"
+        },
+        "explored_at": {
+          "title": "Explored At",
+          "type": "string"
+        },
+        "policy": {
+          "default": "navigate",
+          "title": "Policy",
+          "type": "string"
+        },
+        "screens": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Screen"
+          },
+          "title": "Screens",
+          "type": "array"
+        },
+        "skipped": {
+          "default": [],
+          "description": "Controls exploration left alone, and why",
+          "items": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "title": "Skipped",
+          "type": "array"
+        },
+        "notes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Notes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "app"
+      ],
+      "title": "AppModel",
+      "type": "object"
+    },
+    "Capability": {
+      "additionalProperties": false,
+      "description": "One thing the application can do, as a callable tool.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "read",
+            "fill",
+            "submit",
+            "table",
+            "command",
+            "com"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "backend": {
+          "default": "ui",
+          "enum": [
+            "ui",
+            "com",
+            "vision"
+          ],
+          "title": "Backend",
+          "type": "string"
+        },
+        "risk": {
+          "$ref": "#/$defs/Risk"
+        },
+        "screen": {
+          "default": "",
+          "title": "Screen",
+          "type": "string"
+        },
+        "anchor": {
+          "default": "",
+          "description": "Element or SDK member this capability is built on; stable across drift",
+          "title": "Anchor",
+          "type": "string"
+        },
+        "steps": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Step"
+          },
+          "title": "Steps",
+          "type": "array"
+        },
+        "input_schema": {
+          "additionalProperties": true,
+          "default": {},
+          "title": "Input Schema",
+          "type": "object"
+        },
+        "output_schema": {
+          "additionalProperties": true,
+          "default": {},
+          "title": "Output Schema",
+          "type": "object"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "disabled_reason": {
+          "default": "",
+          "title": "Disabled Reason",
+          "type": "string"
+        },
+        "com": {
+          "additionalProperties": true,
+          "default": {},
+          "title": "Com",
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "description",
+        "kind",
+        "risk"
+      ],
+      "title": "Capability",
+      "type": "object"
+    },
+    "Discovery": {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/AppIdentity"
+        },
+        "scanned_at": {
+          "title": "Scanned At",
+          "type": "string"
+        },
+        "findings": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SdkFinding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "recommendation": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Recommendation",
+          "type": "array"
+        }
+      },
+      "required": [
+        "app"
+      ],
+      "title": "Discovery",
+      "type": "object"
+    },
+    "Element": {
+      "additionalProperties": false,
+      "description": "One control. `automation_id`, `name` and `container` locate it; values are never stored.",
+      "properties": {
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "screen": {
+          "title": "Screen",
+          "type": "string"
+        },
+        "role": {
+          "title": "Role",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "title": "Name",
+          "type": "string"
+        },
+        "label": {
+          "default": "",
+          "title": "Label",
+          "type": "string"
+        },
+        "param": {
+          "default": "",
+          "title": "Param",
+          "type": "string"
+        },
+        "automation_id": {
+          "default": "",
+          "title": "Automation Id",
+          "type": "string"
+        },
+        "class_name": {
+          "default": "",
+          "title": "Class Name",
+          "type": "string"
+        },
+        "container": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Container",
+          "type": "array"
+        },
+        "index": {
+          "default": 0,
+          "title": "Index",
+          "type": "integer"
+        },
+        "siblings": {
+          "default": 1,
+          "description": "How many controls shared this role, name and container",
+          "title": "Siblings",
+          "type": "integer"
+        },
+        "patterns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Patterns",
+          "type": "array"
+        },
+        "options": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Options",
+          "type": "array"
+        },
+        "columns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "risk": {
+          "$ref": "#/$defs/Risk",
+          "default": "unknown"
+        },
+        "read_only": {
+          "default": false,
+          "title": "Read Only",
+          "type": "boolean"
+        },
+        "password": {
+          "default": false,
+          "title": "Password",
+          "type": "boolean"
+        },
+        "rect": {
+          "default": [],
+          "description": "x, y, width, height as fractions of the window",
+          "items": {
+            "type": "number"
+          },
+          "title": "Rect",
+          "type": "array"
+        },
+        "visual_hash": {
+          "default": "",
+          "description": "dHash of the control's pixels, for vision-only controls",
+          "title": "Visual Hash",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "screen",
+        "role"
+      ],
+      "title": "Element",
+      "type": "object"
+    },
+    "Risk": {
+      "enum": [
+        "read",
+        "navigate",
+        "write",
+        "destructive",
+        "external",
+        "session",
+        "unknown"
+      ],
+      "title": "Risk",
+      "type": "string"
+    },
+    "Screen": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "main",
+            "tab",
+            "dialog"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "parent": {
+          "default": "",
+          "title": "Parent",
+          "type": "string"
+        },
+        "entry": {
+          "default": [],
+          "description": "Steps that reach this screen from the main window",
+          "items": {
+            "$ref": "#/$defs/Step"
+          },
+          "title": "Entry",
+          "type": "array"
+        },
+        "elements": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Element"
+          },
+          "title": "Elements",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "kind"
+      ],
+      "title": "Screen",
+      "type": "object"
+    },
+    "SdkFinding": {
+      "additionalProperties": false,
+      "description": "An integration route found on the machine, with the evidence for it.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "com",
+            "typelib",
+            "dotnet",
+            "native_dll",
+            "odbc_driver",
+            "odbc_dsn",
+            "url_protocol",
+            "local_port",
+            "cli",
+            "data_file",
+            "documentation"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "path": {
+          "default": "",
+          "title": "Path",
+          "type": "string"
+        },
+        "evidence": {
+          "default": "",
+          "title": "Evidence",
+          "type": "string"
+        },
+        "details": {
+          "additionalProperties": true,
+          "default": {},
+          "title": "Details",
+          "type": "object"
+        },
+        "members": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SdkMember"
+          },
+          "title": "Members",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "name"
+      ],
+      "title": "SdkFinding",
+      "type": "object"
+    },
+    "SdkMember": {
+      "additionalProperties": false,
+      "properties": {
+        "interface": {
+          "title": "Interface",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "kind": {
+          "default": "method",
+          "enum": [
+            "method",
+            "get",
+            "put"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "params": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SdkParam"
+          },
+          "title": "Params",
+          "type": "array"
+        },
+        "returns": {
+          "default": "any",
+          "title": "Returns",
+          "type": "string"
+        },
+        "doc": {
+          "default": "",
+          "title": "Doc",
+          "type": "string"
+        }
+      },
+      "required": [
+        "interface",
+        "name"
+      ],
+      "title": "SdkMember",
+      "type": "object"
+    },
+    "SdkParam": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "default": "any",
+          "title": "Type",
+          "type": "string"
+        },
+        "optional": {
+          "default": false,
+          "title": "Optional",
+          "type": "boolean"
+        },
+        "out": {
+          "default": false,
+          "title": "Out",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "SdkParam",
+      "type": "object"
+    },
+    "Step": {
+      "additionalProperties": false,
+      "description": "One action. `element` is a key in the contract; `param` names the input that supplies the value.",
+      "properties": {
+        "op": {
+          "enum": [
+            "select_tab",
+            "menu",
+            "open_dialog",
+            "close_dialog",
+            "set",
+            "invoke",
+            "read",
+            "read_table",
+            "com_call"
+          ],
+          "title": "Op",
+          "type": "string"
+        },
+        "element": {
+          "default": "",
+          "title": "Element",
+          "type": "string"
+        },
+        "param": {
+          "default": "",
+          "title": "Param",
+          "type": "string"
+        },
+        "path": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Path",
+          "type": "array"
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "title": "Step",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "revision": {
+      "default": 1,
+      "title": "Revision",
+      "type": "integer"
+    },
+    "created_at": {
+      "title": "Created At",
+      "type": "string"
+    },
+    "app": {
+      "$ref": "#/$defs/AppIdentity"
+    },
+    "model": {
+      "$ref": "#/$defs/AppModel"
+    },
+    "discovery": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Discovery"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "capabilities": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Capability"
+      },
+      "title": "Capabilities",
+      "type": "array"
+    },
+    "fingerprint": {
+      "default": "",
+      "title": "Fingerprint",
+      "type": "string"
+    }
+  },
+  "required": [
+    "app",
+    "model"
+  ],
+  "title": "Contract",
+  "type": "object"
+}
