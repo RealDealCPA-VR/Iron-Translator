@@ -17,7 +17,7 @@ class FakeApp:
         self,
         title: str,
         build: Callable[[FakeApp], list[Node]],
-        menus: dict[str, dict[str, Callable]],
+        menus: dict[str, dict[str, Callable] | Callable],
         values: dict[str, Any] | None = None,
     ):
         self.title, self.build, self.menus = title, build, menus
@@ -27,6 +27,7 @@ class FakeApp:
         self.tables: dict[str, tuple[list[str], list[list[str]]]] = {}
         self.pressed: list[str] = []
         self.running = True
+        self.finish: Callable[[], bool] = lambda: True  # called when the driver waits for the program
         self._next = 100
 
     def open(self, title: str, children: list[Node]) -> None:
@@ -72,7 +73,11 @@ class FakeDriver:
             return []
         rect = (0, 0, 640, 420)
         main = Node("Window", self.app.title, "main", enabled=not self.app.dialogs, handle=1, rect=rect)
-        return [main, *(Node("Window", t, handle=h, rect=(0, 0, 320, 200)) for h, t, _ in self.app.dialogs)]
+        front = self.app.dialogs[-1][0] if self.app.dialogs else 0  # as with real modal windows, only one is enabled
+        return [
+            main,
+            *(Node("Window", t, handle=h, enabled=h == front, rect=(0, 0, 320, 200)) for h, t, _ in self.app.dialogs),
+        ]
 
     def tree(self, window: Node) -> Node:
         if window.handle == 1:
@@ -85,7 +90,12 @@ class FakeDriver:
 
     def menu(self, window: Node, path: list[str]) -> list[Node]:
         if not path:
-            return [Node("MenuItem", m, patterns={"expand"}) for m in self.app.menus]
+            return [
+                Node("MenuItem", m, patterns={"invoke"}, ref=sub)
+                if callable(sub)
+                else Node("MenuItem", m, patterns={"expand"})
+                for m, sub in self.app.menus.items()
+            ]
         if path[0] not in self.app.menus:
             raise IronError("ELEMENT_NOT_FOUND", f"Menu '{path[0]}' was not found.")
         return [Node("MenuItem", m, patterns={"invoke"}, ref=fn) for m, fn in self.app.menus[path[0]].items()]
@@ -142,11 +152,8 @@ class FakeDriver:
 
         return Image.new("RGB", (window.rect[2], window.rect[3]), "white")
 
-    def click_at(self, window: Node, fx: float, fy: float, button: str = "left", count: int = 1) -> None:
+    def click_at(self, window: Node, fx: float, fy: float) -> None:
         self.app.pressed.append(f"click:{fx:.2f},{fy:.2f}")
 
-    def type_text(self, window: Node, text: str) -> None:
-        self.app.pressed.append(f"type:{text}")
-
-    def press(self, window: Node, keys: str) -> None:
-        self.app.pressed.append(f"key:{keys}")
+    def wait_idle(self, window: Node, timeout: float) -> bool:
+        return self.app.finish()

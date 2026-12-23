@@ -55,13 +55,13 @@ def discover(
     exe: Path,
     extra_dirs: list[Path] | None = None,
     hints: list[str] | None = None,
-    pid: int | None = None,
     max_files: int = 8000,
     max_libraries: int = 60,
 ) -> Discovery:
     """`extra_dirs`: where a separately installed SDK lives. `hints`: vendor or product words to look for."""
+    exe = exe.resolve()
     app = identify(exe)
-    home = exe.resolve().parent
+    home = exe.parent
     own = home not in _SHARED
     roots = ([home] if own else []) + [d.resolve() for d in extra_dirs or []]
     findings: list[SdkFinding] = []
@@ -75,8 +75,7 @@ def discover(
         if own:
             findings += com.scan_url_protocols(home)
         findings += _typelibs(findings)
-    if pid:
-        findings += _ports(pid)
+    findings += _ports(exe)
     unique = {f.id: f for f in findings}
     result = Discovery(app=app, findings=list(unique.values()))
     result.recommendation = rank(result)
@@ -126,7 +125,6 @@ def _scan_files(root: Path, exe: Path, max_files: int, max_libraries: int) -> li
     # Likely API libraries first, so a large install still reports the useful ones.
     libraries.sort(key=lambda p: (not any(w in p.stem.lower() for w in _API_WORDS), len(p.parts), p.name.lower()))
     for path in libraries[:max_libraries]:
-        kind, members, details = inspect_library(path)
         if path.suffix.lower() == ".exe":
             if _is_console(path):
                 found.append(
@@ -139,6 +137,7 @@ def _scan_files(root: Path, exe: Path, max_files: int, max_libraries: int) -> li
                     )
                 )
             continue
+        kind, members, details = inspect_library(path)
         if kind and members:
             found.append(
                 SdkFinding(
@@ -196,24 +195,30 @@ def _typelibs(findings: list[SdkFinding]) -> list[SdkFinding]:
     return out
 
 
-def _ports(pid: int) -> list[SdkFinding]:
+def _ports(exe: Path) -> list[SdkFinding]:
+    """Ports the program listens on, if it is running."""
     import psutil
 
-    try:
-        connections = psutil.Process(pid).net_connections(kind="tcp")
-    except psutil.Error:
-        return []
-    return [
-        SdkFinding(
-            id=f"port:{c.laddr.port}",
-            kind="local_port",
-            name=f"TCP {c.laddr.port}",
-            evidence=f"the running program listens on {c.laddr.ip}:{c.laddr.port}",
-            details={"address": c.laddr.ip, "port": c.laddr.port},
-        )
-        for c in connections
-        if c.status == psutil.CONN_LISTEN
-    ]
+    found = []
+    for p in psutil.process_iter(["exe"]):
+        if not p.info["exe"] or Path(p.info["exe"]) != exe:
+            continue
+        try:
+            connections = p.net_connections(kind="tcp")
+        except psutil.Error:
+            continue
+        found += [
+            SdkFinding(
+                id=f"port:{c.laddr.port}",
+                kind="local_port",
+                name=f"TCP {c.laddr.port}",
+                evidence=f"the running program listens on {c.laddr.ip}:{c.laddr.port}",
+                details={"address": c.laddr.ip, "port": c.laddr.port},
+            )
+            for c in connections
+            if c.status == psutil.CONN_LISTEN
+        ]
+    return found
 
 
 def rank(d: Discovery) -> list[str]:

@@ -2,9 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any, Protocol
+
+
+def poll(check: Callable[[], Any], timeout: float) -> Any:
+    """Ask until the answer is truthy or time is up. Returns the last answer."""
+    end = time.monotonic() + timeout
+    while True:
+        result = check()
+        if result or time.monotonic() > end:
+            return result
+        time.sleep(0.05)
 
 
 @dataclass
@@ -17,7 +28,6 @@ class Node:
     class_name: str = ""
     patterns: set[str] = field(default_factory=set)
     enabled: bool = True
-    offscreen: bool = False
     password: bool = False
     read_only: bool = False
     rect: tuple[int, int, int, int] = (0, 0, 0, 0)  # x, y, width, height
@@ -63,11 +73,11 @@ class Driver(Protocol):
     def capture(self, window: Node) -> Any:
         """A PIL image of the window only, never of the rest of the desktop."""
 
-    def click_at(self, window: Node, fx: float, fy: float, button: str = "left", count: int = 1) -> None: ...
+    def click_at(self, window: Node, fx: float, fy: float) -> None:
+        """Click at a fraction of the window's width and height."""
 
-    def type_text(self, window: Node, text: str) -> None: ...
-
-    def press(self, window: Node, keys: str) -> None: ...
+    def wait_idle(self, window: Node, timeout: float) -> bool:
+        """Wait until the program has handled the last action. False if it is still busy."""
 
     def alive(self) -> bool: ...
 

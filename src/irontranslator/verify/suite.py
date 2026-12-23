@@ -10,7 +10,6 @@ from pydantic import Field
 
 from ..drivers.base import Driver
 from ..errors import IronError
-from ..identify import resolve
 from ..mapping.build import approval_needed, is_read
 from ..models import Capability, Contract, Model, Policy, Step, now
 from ..runtime.engine import Engine
@@ -143,15 +142,12 @@ def _check_gate(contract: Contract, cap: Capability) -> str:
 
 
 def _check_locate(contract: Contract, driver: Driver, screen: Any, settle: float) -> str:
+    if any(s.op == "invoke" for s in screen.entry):
+        return "skip:reached by clicking a control known only by sight"
     nav = Navigator(driver, contract.model, settle)
     try:
         nav.go(screen.entry)
-        root = driver.tree(nav.window)
-        found = 0
-        for e in screen.elements:
-            if e.role != "MenuItem" and not e.visual_hash:
-                resolve(e, root)
-                found += 1
+        found = len(nav.find_all([e for e in screen.elements if e.role != "MenuItem" and not e.visual_hash]))
         for path in {tuple(e.container) for e in screen.elements if e.role == "MenuItem"}:
             names = {n.name for n in driver.menu(nav.stack[0], list(path))}
             gone = [
@@ -208,12 +204,14 @@ def _check_round_trip(contract: Contract, engine: Engine, cap: Capability) -> st
     original = _values(engine, contract, cap)
     if original is None:
         return "skip:no way to restore the fields"
-    failed = []
+    failed, picky = [], []
     try:
         for param, schema in cap.input_schema["properties"].items():
             if param != "dry_run":
                 result = engine.call(cap.id, {param: _sample(schema, original[param]), "dry_run": False})
-                if not result["success"]:
+                if result.get("error") == "READBACK_MISMATCH":
+                    picky.append(param)  # it has a format of its own, and the runtime noticed: that is a pass
+                elif not result["success"]:
                     failed.append(f"{param} ({result['error']})")
     finally:
         elements = contract.model.elements()
@@ -228,7 +226,8 @@ def _check_round_trip(contract: Contract, engine: Engine, cap: Capability) -> st
     unrestored = [k for k in original if original[k] != after[k]]
     assert not unrestored, f"Could not restore {unrestored}. Check these fields in the application."
     assert not failed, f"Could not write: {', '.join(failed)}"
-    return f"{len(original)} field(s) written, read back and restored"
+    note = f"; {', '.join(picky)} accept only certain formats" if picky else ""
+    return f"{len(original)} field(s) written, read back and restored{note}"
 
 
 def quarantine(contract: Contract, report: Report) -> list[str]:

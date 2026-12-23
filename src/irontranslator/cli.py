@@ -260,7 +260,9 @@ def drift(
     arg: Args = None,
     sdk_dir: Sdk = None,
     hint: Hint = None,
-    confirm: Annotated[list[str] | None, typer.Option(help="Settle a doubtful match: OLD=NEW.")] = None,
+    confirm: Annotated[
+        list[str] | None, typer.Option(help="Settle a doubtful match: OLD=NEW, or OLD= if it is gone.")
+    ] = None,
 ) -> None:
     """Compare the contract with the application as it is now. Changes nothing until `iron accept`."""
     from .discover import discover as run
@@ -268,11 +270,13 @@ def drift(
 
     contract = load(Contract, work / "contract.json")
     target = exe or Path(contract.app.exe)
+    if any("=" not in c for c in confirm or []):
+        raise typer.BadParameter("Write --confirm as OLD=NEW, or OLD= if the control is gone.")
     pairs = dict(c.split("=", 1) for c in confirm or [])
     with _session(target, launch, arg) as driver:
         model = _explore(driver, target, False)
     unknown = [k for k in pairs if k not in contract.model.elements()] + [
-        v for v in pairs.values() if v not in model.elements()
+        v for v in pairs.values() if v and v not in model.elements()
     ]
     if unknown:
         raise typer.BadParameter(f"Not a mapped control: {', '.join(unknown)}")
@@ -302,16 +306,27 @@ def accept(work: Work) -> None:
     if not pending.exists():
         raise typer.BadParameter("Nothing is waiting. Run `iron drift` first.")
     contract, report = load(Contract, pending), load(DriftReport, work / "reports" / "drift.json")
+    doubtful = [m for m in report.matches if m.status == "review"]
+    if doubtful:
+        pairs = "\n".join(f"  --confirm {m.old}={m.new}" for m in doubtful)
+        raise typer.BadParameter(
+            f"Settle these first. Run `iron drift` again with each one, leaving out what follows = if the control is "
+            f"gone:\n{pairs}"
+        )
     policy_file = work / "adapter" / "policy.json"
+    withdrawn_now: set[str] = set()
     if policy_file.exists():
         shutil.copyfile(policy_file, work / "history" / f"policy.r{contract.revision - 1}.json")
-        save(carry_policy(load(Policy, policy_file), report, contract), policy_file)
+        before = load(Policy, policy_file)
+        after = carry_policy(before, report, contract)
+        withdrawn_now = set(before.approved) - set(after.approved)
+        save(after, policy_file)
     save(contract.model, work / "model.json")
     _store(work, contract)
     generate(contract, work / "adapter")
     pending.unlink()
     _say(f"Contract r{contract.revision} is in use. Run `iron verify {work}` next, and restart any MCP client.")
-    for tool in report.approvals_withdrawn:
+    for tool in withdrawn_now:
         _say(f"  Approval withdrawn, its control changed: {tool}")
 
 
@@ -348,7 +363,11 @@ def call(work: Work, tool: str, args: Annotated[str, typer.Argument(help="JSON a
     """Call one tool, exactly as an MCP client would."""
     from .runtime.server import engine_for
 
-    result = engine_for(work / "adapter").call(tool, json.loads(args))
+    try:
+        arguments = json.loads(args)
+    except json.JSONDecodeError as e:
+        raise typer.BadParameter(f"The arguments are not valid JSON: {e}") from e
+    result = engine_for(work / "adapter").call(tool, arguments)
     _say(json.dumps(result, indent=2, default=str, ensure_ascii=False))
     raise typer.Exit(0 if result["success"] else 1)
 
@@ -367,7 +386,7 @@ def schema(out: Annotated[Path, typer.Option(help="Folder for the files.")] = Pa
     out.mkdir(parents=True, exist_ok=True)
     for cls in (Contract, Discovery, Policy):
         path = out / f"{cls.__name__.lower()}.schema.json"
-        path.write_text(json.dumps(cls.model_json_schema(), indent=2) + "\n", encoding="utf-8")
+        path.write_text(json.dumps(cls.model_json_schema(), indent=2) + "\n", encoding="utf-8", newline="\n")
         _say(str(path))
 
 

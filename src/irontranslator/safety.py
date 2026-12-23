@@ -6,44 +6,50 @@ import re
 
 from .models import Risk
 
-# Checked in this order: the most dangerous reading of a label wins.
-_WORDS: list[tuple[Risk, str]] = [
+# These words settle the matter wherever they stand in a label, most dangerous first.
+_ANYWHERE: list[tuple[Risk, str]] = [
     (
         Risk.EXTERNAL,
-        r"send|transmit|e-?file|submit to|upload|publish|pay|payment|transfer|fax|e-?mail to|print|post to|sync|"
-        r"purchase|buy|order now|export to web|share",
+        r"send|transmit|e-?file|submit|upload|publish|pay|payments?|transfer|fax|e-?mail to|print|post to|sync|"
+        r"purchase|buy|order now|export to web|share|refund|disburse|wire",
     ),
     (
         Risk.DESTRUCTIVE,
-        r"delete|remove|erase|purge|void|wipe|reset|format|overwrite|discard|drop|uninstall|"
-        r"clear all|restore|rollback|reverse|close year|close period",
+        r"delete|remove|erase|purge|void|wipe|reset|format|overwrite|discard|drop|uninstall|terminate|"
+        r"clear all|restore|rollback|reverse|(?:close|open|reopen) (?:year|period|month|quarter)",
     ),
     (Risk.SESSION, r"exit|quit|log ?(out|off)|sign ?(out|off)|switch user|shut ?down|restart|sign ?in|log ?in"),
+]
+# These count only as the first word. "Report" is harmless in "Report Options" and not in "Release Report", and
+# no list of verbs is ever complete, so a label that starts with an unlisted word is unknown.
+_FIRST: list[tuple[Risk, str]] = [
     (
         Risk.WRITE,
-        r"save|apply|ok|update|add|create|insert|import|post|commit|edit|modify|rename|paste|cut|undo|redo|"
+        r"save|apply|ok|update|add|create|insert|import|post|commit|edit|modify|rename|paste|cut|copy|undo|redo|"
         r"write|record|new|duplicate|merge|assign|approve|yes|finish|enter|replace|set",
     ),
     (
         Risk.NAVIGATE,
-        r"about|help|view|show|preferences|options|settings|properties|open|next|back|previous|details|"
-        r"report|reports|find|search|filter|preview|browse|select|copy|cancel|close|no",
+        r"about|help|view|show|preferences|options|settings|properties|open|next|previous|details|"
+        r"reports?|find|search|filter|preview|browse|select|(?:cancel|close|no|back)$",
     ),
     (Risk.READ, r"refresh|reload|balance|summary|list|history|status|calculate"),
 ]
-_RULES = [(risk, re.compile(rf"\b(?:{words})\b", re.I)) for risk, words in _WORDS]
+_RULES = [(risk, re.compile(rf"\b(?:{words})\b", re.I)) for risk, words in _ANYWHERE]
+_RULES += [(risk, re.compile(rf"(?:{words})(?!\w)", re.I)) for risk, words in _FIRST]
 
 SIGN_IN = re.compile(r"\b(sign|log) ?[io]n\b|\bpassword\b|\bauthenticat|\bcredential", re.I)
 
+SEVERITY = [Risk.READ, Risk.NAVIGATE, Risk.WRITE, Risk.UNKNOWN, Risk.SESSION, Risk.EXTERNAL, Risk.DESTRUCTIVE]
 _NEEDS_APPROVAL = {Risk.DESTRUCTIVE, Risk.EXTERNAL, Risk.SESSION, Risk.UNKNOWN}
 
 
 def classify(label: str) -> Risk:
     text = clean(label)
-    for risk, rule in _RULES:
+    for risk, rule in _RULES[: len(_ANYWHERE)]:
         if rule.search(text):
             return risk
-    return Risk.UNKNOWN
+    return next((risk for risk, rule in _RULES[len(_ANYWHERE) :] if rule.match(text)), Risk.UNKNOWN)
 
 
 def clean(label: str) -> str:
@@ -64,7 +70,3 @@ def safe_to_open(label: str) -> bool:
 
 def needs_approval(risk: Risk) -> bool:
     return risk in _NEEDS_APPROVAL
-
-
-def is_write(risk: Risk) -> bool:
-    return risk not in {Risk.READ, Risk.NAVIGATE}

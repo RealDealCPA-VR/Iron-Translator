@@ -67,9 +67,13 @@ def file_of(command: str) -> str:
     return found.group(1) if found else text
 
 
+def _within(roots: list[Path]) -> tuple[str, ...]:
+    return tuple(str(r).lower().rstrip("\\") + "\\" for r in roots)
+
+
 def scan_classes(roots: list[Path], hints: list[str]) -> list[SdkFinding]:
     """Classes whose server file is under one of `roots`, or whose ProgID or .NET assembly names a hint."""
-    prefixes = [str(r).lower().rstrip("\\") + "\\" for r in roots]
+    prefixes = _within(roots)
     marks = [h.lower() for h in hints if len(h) >= 4]
     found: dict[str, SdkFinding] = {}
     for bits, view in _VIEWS:
@@ -89,7 +93,7 @@ def scan_classes(roots: list[Path], hints: list[str]) -> list[SdkFinding]:
                         assembly = _value(clsids, f"{clsid}\\{server}", "Assembly", view)
                     path = file_of(codebase or command)
                     progid = ""
-                    hit = path.lower().startswith(tuple(prefixes)) if prefixes else False
+                    hit = path.lower().startswith(prefixes)
                     if not hit and marks:
                         progid = _value(clsids, f"{clsid}\\ProgID", access=view)
                         hit = any(m in f"{progid} {assembly}".lower() for m in marks)
@@ -98,7 +102,8 @@ def scan_classes(roots: list[Path], hints: list[str]) -> list[SdkFinding]:
                     progid = progid or _value(clsids, f"{clsid}\\ProgID", access=view)
                     fid = f"com:{progid or clsid}"
                     if fid in found:
-                        found[fid].details["bitness"] = "both"
+                        if found[fid].details["bitness"] != bits:
+                            found[fid].details["bitness"] = "both"
                         continue
                     found[fid] = SdkFinding(
                         id=fid,
@@ -201,40 +206,34 @@ def _type(desc) -> str:
 
 def scan_url_protocols(exe_dir: Path) -> list[SdkFinding]:
     found = []
-    prefix = str(exe_dir).lower()
-    for base in (r"SOFTWARE\Classes",):
-        for hive, label in ((winreg.HKEY_LOCAL_MACHINE, "HKLM"), (winreg.HKEY_CURRENT_USER, "HKCU")):
-            try:
-                root = winreg.OpenKey(hive, base)
-            except OSError:
-                continue
-            with root:
-                for name in _subkeys(root):
-                    if name.startswith(".") or "." in name:
-                        continue
-                    command = _value(root, f"{name}\\shell\\open\\command")
-                    if command and file_of(command).lower().startswith(prefix):
-                        try:
-                            with winreg.OpenKey(root, name) as k:
-                                winreg.QueryValueEx(k, "URL Protocol")
-                        except OSError:
-                            continue
-                        found.append(
-                            SdkFinding(
-                                id=f"url:{name}",
-                                kind="url_protocol",
-                                name=f"{name}:",
-                                path=file_of(command),
-                                evidence=f"{label}\\{base}\\{name}",
-                                details={"command": command},
-                            )
-                        )
+    base = r"SOFTWARE\Classes"
+    for hive, label in ((winreg.HKEY_LOCAL_MACHINE, "HKLM"), (winreg.HKEY_CURRENT_USER, "HKCU")):
+        with winreg.OpenKey(hive, base) as root:
+            for name in _subkeys(root):
+                command = "" if "." in name else _value(root, f"{name}\\shell\\open\\command")
+                if not command or not file_of(command).lower().startswith(_within([exe_dir])):
+                    continue
+                try:
+                    with winreg.OpenKey(root, name) as k:
+                        winreg.QueryValueEx(k, "URL Protocol")
+                except OSError:
+                    continue
+                found.append(
+                    SdkFinding(
+                        id=f"url:{name}",
+                        kind="url_protocol",
+                        name=f"{name}:",
+                        path=file_of(command),
+                        evidence=f"{label}\\{base}\\{name}",
+                        details={"command": command},
+                    )
+                )
     return found
 
 
 def scan_odbc(roots: list[Path], hints: list[str]) -> list[SdkFinding]:
     """Drivers and data sources that belong to the application."""
-    prefixes = tuple(str(r).lower() for r in roots)
+    prefixes = _within(roots)
     marks = [h.lower() for h in hints if len(h) >= 4]
     found: dict[str, SdkFinding] = {}
 

@@ -8,6 +8,7 @@ import pytest
 from live import install, only_windows, running
 
 from irontranslator.adapter.generate import generate
+from irontranslator.drivers.base import poll
 from irontranslator.explore.crawler import Explorer
 from irontranslator.mapping.build import build_contract
 from irontranslator.models import Contract, Policy, load, save
@@ -130,6 +131,6 @@ async def test_an_mcp_client_over_stdio(ledger):
 def test_a_sign_in_window_is_left_for_a_person(ledger, tmp_path):
     _, contract, folder = ledger
     with running(folder / "app" / "LegacyLedger.exe", "--data", str(tmp_path), "--sign-in") as driver:
-        assert driver._until(lambda: len(driver.windows()) == 2)
+        assert poll(lambda: len(driver.windows()) == 2, 2)
         assert engine(driver, contract).call("read_entry")["error"] == "SIGN_IN_REQUIRED"
         assert len(driver.windows()) == 2

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import time
 
-from ..drivers.base import Driver, Node
+from ..drivers.base import Driver, Node, poll
 from ..errors import IronError
 from ..identify import flatten, resolve
 from ..models import AppModel, Element, Step
+from ..pixels import crop, dhash, distance
 from ..safety import SIGN_IN, clean
 
 
@@ -20,14 +21,6 @@ class Navigator:
     @property
     def window(self) -> Node:
         return self.stack[-1]
-
-    def wait(self, check, timeout: float | None = None):
-        end = time.monotonic() + (self.settle if timeout is None else timeout)
-        while True:
-            result = check()
-            if result or time.monotonic() > end:
-                return result
-            time.sleep(0.05)
 
     def ready(self) -> Node:
         """The main window, once nothing is in front of it."""
@@ -49,8 +42,28 @@ class Navigator:
             raise IronError("ELEMENT_NOT_FOUND", f"'{key}' is not in the contract.")
         return self.elements[key]
 
+    def find_all(self, elements: list[Element]) -> list[Node]:
+        """The live controls, in the same order. A screen can take a moment to fill in, so look again before
+        calling one missing."""
+        end = time.monotonic() + self.settle
+        while True:
+            try:
+                root = self.driver.tree(self.window)
+                return [resolve(e, root) for e in elements]
+            except IronError as e:
+                if e.name != "ELEMENT_NOT_FOUND" or time.monotonic() > end:
+                    raise
+            time.sleep(0.05)
+
     def find(self, element: Element) -> Node:
-        return resolve(element, self.driver.tree(self.window))
+        return self.find_all([element])[0]
+
+    def look(self, element: Element) -> None:
+        """A control known only by sight must still look the same, in the same place, before it is clicked."""
+        if distance(dhash(crop(self.driver.capture(self.window), element.rect)), element.visual_hash) > 8:
+            raise IronError(
+                "ELEMENT_NOT_FOUND", f"'{element.label}' does not look the way it did.", element=element.key
+            )
 
     def go(self, steps: list[Step]) -> None:
         for step in steps:
@@ -60,11 +73,18 @@ class Navigator:
                 time.sleep(0.05)
             elif step.op == "open_dialog":
                 self.open_dialog(element)
+            elif step.op == "invoke":  # a self-drawn tab or button that leads to another view
+                self.press(element)
+                self.driver.wait_idle(self.window, self.settle)
             else:
                 raise IronError("UNSUPPORTED", f"'{step.op}' is not a navigation step.")
 
     def press(self, element: Element) -> None:
-        if element.role == "MenuItem":
+        if element.visual_hash:
+            self.look(element)
+            x, y, w, h = element.rect
+            self.driver.click_at(self.window, x + w / 2, y + h / 2)
+        elif element.role == "MenuItem":
             self.driver.invoke_menu(self.stack[0], [*element.container, clean(element.name)])
         else:
             self.driver.invoke(self.find(element))
@@ -72,7 +92,7 @@ class Navigator:
     def open_dialog(self, opener: Element) -> Node:
         before = {w.handle for w in self.driver.windows()}
         self.press(opener)
-        window = self.wait(lambda: next((w for w in self.driver.windows() if w.handle not in before), None))
+        window = poll(lambda: next((w for w in self.driver.windows() if w.handle not in before), None), self.settle)
         if window is None:
             raise IronError("ACTION_FAILED", f"'{opener.label}' opened no window.")
         self.stack.append(window)
@@ -83,8 +103,11 @@ class Navigator:
             return window.handle not in {w.handle for w in self.driver.windows()}
 
         if not gone():
+            if not next(w for w in self.driver.windows() if w.handle == window.handle).enabled:
+                # It is asking something. Closing the window underneath would answer for the person.
+                raise IronError("BLOCKED_BY_WINDOW", f"'{window.name}' is waiting for an answer.", window=window.name)
             self.driver.close_window(window)
-            if not self.wait(gone):
+            if not poll(gone, self.settle):
                 raise IronError("ACTION_FAILED", f"'{window.name}' did not close.", window=window.name)
         self.stack = [w for w in self.stack if w.handle != window.handle]
 

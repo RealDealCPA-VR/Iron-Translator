@@ -6,6 +6,7 @@ does the fuzzy matching where a person can review it."""
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 from .drivers.base import Node
@@ -38,6 +39,9 @@ class Flat:
 
 
 def slug(text: str) -> str:
+    """A name safe for a tool or an argument. Letters outside A-Z become their code, so no label comes out empty."""
+    plain = (c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    text = "".join(c if c.isascii() or not c.isalnum() else f"u{ord(c):x}" for c in plain)
     text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", text)
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
 
@@ -46,11 +50,12 @@ def flatten(root: Node) -> list[Flat]:
     flats: list[Flat] = []
     texts: list[Node] = []
 
-    def visit(node: Node, container: list[str], top: bool) -> None:
+    def visit(node: Node, container: list[str], top: bool, tab: str = "") -> None:
         if node.role in _SKIP:
             return
         if node.role == "Text":
-            texts.append(node)
+            if node.name != tab:
+                texts.append(node)
             return
         if node.role in MAPPED_ROLES:
             flats.append(Flat(node, container))
@@ -59,12 +64,14 @@ def flatten(root: Node) -> list[Flat]:
         name = node.automation_id or node.name
         inner = [*container, name] if node.role in CONTAINER_ROLES and name and not top else container
         for child in node.children:
-            visit(child, inner, False)
+            # WPF puts a tab's caption among its page's texts, where it would pass for the label of a field.
+            visit(child, inner, False, node.name if node.role == "TabItem" else "")
 
     visit(root, [], True)
+    nearby = _nearby_labels([f.node for f in flats], texts)
     groups: dict[tuple, list[Flat]] = {}
     for f in flats:
-        f.label = clean(f.node.name) or _nearby_label(f.node, texts)
+        f.label = clean(f.node.name) or nearby.get(id(f.node), "")
         groups.setdefault((f.node.role, f.node.name, tuple(f.container)), []).append(f)
     for group in groups.values():
         for i, f in enumerate(group):
@@ -72,25 +79,32 @@ def flatten(root: Node) -> list[Flat]:
     return flats
 
 
-def _nearby_label(node: Node, texts: list[Node]) -> str:
-    """The text just left of a control, or just above it: how people read a form."""
-    if node.role not in FIELD_ROLES | TABLE_ROLES:
-        return ""
-    x, y, w, h = node.rect
-    best, best_distance = "", 220
-    for t in texts:
-        tx, ty, tw, th = t.rect
-        if not t.name.strip():
+def _nearby_labels(nodes: list[Node], texts: list[Node]) -> dict[int, str]:
+    """The text just left of a control, or just above it: how people read a form. A text labels one control."""
+    pairs = []
+    for i, node in enumerate(nodes):
+        if node.name or node.role not in FIELD_ROLES | TABLE_ROLES:
             continue
-        if abs((ty + th / 2) - (y + h / 2)) < 12 and tx + tw <= x + 4:
-            distance = x - (tx + tw)
-        elif ty + th <= y + 4 and abs(tx - x) < 30 and y - (ty + th) < 30:
-            distance = y - (ty + th) + 5
-        else:
-            continue
-        if distance < best_distance:
-            best, best_distance = clean(t.name), distance
-    return best
+        x, y, w, h = node.rect
+        for j, t in enumerate(texts):
+            tx, ty, tw, th = t.rect
+            if not t.name.strip():
+                continue
+            if abs((ty + th / 2) - (y + h / 2)) < 12 and tx + tw <= x + 4:
+                distance = x - (tx + tw)
+            elif ty + th <= y + 4 and abs(tx - x) < 30 and y - (ty + th) < 30:
+                distance = y - (ty + th) + 5
+            else:
+                continue
+            if distance < 220:
+                pairs.append((distance, i, j))
+    labels: dict[int, str] = {}
+    used: set[int] = set()
+    for _, i, j in sorted(pairs):
+        if id(nodes[i]) not in labels and j not in used:
+            labels[id(nodes[i])] = clean(texts[j].name)
+            used.add(j)
+    return labels
 
 
 def resolve(element: Element, root: Node) -> Node:

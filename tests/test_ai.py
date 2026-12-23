@@ -16,47 +16,23 @@ from irontranslator.pixels import dhash, distance  # noqa: E402
 from irontranslator.runtime.engine import Engine  # noqa: E402
 
 
-def picture(shift=0):
+def picture(shift=0, tab=False):
     from PIL import Image, ImageDraw
 
     image = Image.new("RGB", (640, 420), "white")
     draw = ImageDraw.Draw(image)
     draw.rectangle((100 + shift, 100, 180 + shift, 130), fill="navy")
     draw.line((110 + shift, 105, 170 + shift, 125), fill="white", width=4)
+    if tab:
+        draw.polygon([(12, 30), (35, 12), (58, 30)], fill="green")
     return image
 
 
-def test_vision_loop(app):
-    from conftest import explore
-
-    sent = []
+def scripted(sent, *turns):
+    """A client that answers with these turns, and keeps what it was sent."""
 
     def reply(request):
         sent.append(json.loads(request.content))
-        turns = [
-            (
-                [{"type": "tool_use", "id": "t1", "name": "screenshot", "toolset_name": "computer", "input": {}}],
-                "tool_use",
-            ),
-            (
-                [
-                    {
-                        "type": "tool_use",
-                        "id": "t2",
-                        "name": "record_controls",
-                        "input": {
-                            "controls": [
-                                {"label": "Post Batch", "kind": "button", "box": [100, 100, 180, 130]},
-                                {"label": "Ledger grid", "kind": "data", "box": [0, 200, 600, 400]},
-                                {"label": "Off screen", "kind": "button", "box": [9000, 1, 9100, 20]},
-                            ]
-                        },
-                    }
-                ],
-                "tool_use",
-            ),
-            ([{"type": "text", "text": "A ledger."}], "end_turn"),
-        ]
         content, stop = turns[len(sent) - 1]
         return httpx2.Response(
             200,
@@ -72,7 +48,32 @@ def test_vision_loop(app):
             },
         )
 
-    client = anthropic.Anthropic(api_key="test", http_client=httpx2.Client(transport=httpx2.MockTransport(reply)))
+    return anthropic.Anthropic(api_key="test", http_client=httpx2.Client(transport=httpx2.MockTransport(reply)))
+
+
+def use(name, **arguments):
+    block = {"type": "tool_use", "id": f"t_{name}", "name": name, "input": arguments}
+    return [block if name == "record_controls" else {**block, "toolset_name": "computer"}], "tool_use"
+
+
+def say(text):
+    return [{"type": "text", "text": text}], "end_turn"
+
+
+def button(label, *box):
+    return {"label": label, "kind": "button", "box": list(box)}
+
+
+def test_vision_loop(app):
+    from conftest import explore
+
+    sent = []
+    seen = [
+        button("Post Batch", 100, 100, 180, 130),
+        {"label": "Ledger grid", "kind": "data", "box": [0, 200, 600, 400]},
+        button("Off screen", 9000, 1, 9100, 20),
+    ]
+    client = scripted(sent, use("screenshot"), use("record_controls", controls=seen), say("A ledger."))
     model = explore(app)
     driver = FakeDriver(app)
     driver.capture = lambda w: picture()
@@ -96,6 +97,51 @@ def test_vision_loop(app):
     assert make(approved=[tool.id]).call(tool.id, call)["error"] == "ELEMENT_NOT_FOUND" and app.pressed == before
 
 
+def test_a_click_becomes_a_step_that_can_be_repeated(app):
+    from conftest import explore
+
+    view = {"shift": 0}
+    driver = FakeDriver(app)
+    driver.capture = lambda w: picture(view["shift"], tab=True)
+    real = driver.click_at
+
+    def click(window, fx, fy):
+        real(window, fx, fy)
+        if fy < 0.1:  # the self-drawn tab
+            view["shift"] = 200
+
+    driver.click_at = click
+    sent, asked = [], []
+    client = scripted(
+        sent,
+        use("screenshot"),
+        use("left_click", coordinate=[30, 20]),  # refused: not recorded yet
+        use("record_controls", controls=[button("Journal", 10, 10, 60, 34)]),
+        use("left_click", coordinate=[30, 20]),
+        use("screenshot"),
+        use("record_controls", controls=[button("Post", 300, 100, 380, 130)]),
+        say("Two views."),
+    )
+    model = explore(app)
+    explore_with_claude(driver, model, lambda what: asked.append(what) or True, client=client)
+    assert asked[-1] == "click 'Journal'" and len(app.pressed) == 2  # Preferences..., then one click
+    screen = model.screens[-1]
+    assert screen.title == "Journal" and [s.op for s in screen.entry] == ["invoke"]
+
+    contract = build_contract(model)
+    tool = next(c for c in contract.capabilities if c.screen == screen.id)
+    assert "first clicks journal" in tool.description
+    view["shift"] = 0  # the person went back to the first view
+    engine = Engine(contract, Policy(mode="read_write", approved=[tool.id]), connect=lambda *_: driver, settle=0.1)
+    assert engine.call(tool.id, {"dry_run": False})["success"]
+    assert app.pressed[-2:] == ["click:0.05,0.05", "click:0.53,0.27"]
+
+    from irontranslator.drift.compare import compare
+
+    report, proposed = compare(contract, explore(app))
+    assert proposed.capability(tool.id).steps == tool.steps and "known only by sight" in report.notes[0]
+
+
 def test_hash_tolerates_noise_not_change():
     a = picture().crop((90, 90, 190, 140))
     assert (
@@ -110,7 +156,10 @@ def test_sight_only_fields_are_not_automated(app):
 
     model = explore(app)
     assert (
-        add_controls(model, "main", picture(), 1.0, [SeenControl(label="Amt", kind="field", box=[1, 1, 50, 20])]) == []
+        add_controls(
+            model, model.screens[0], picture(), 1.0, [SeenControl(label="Amt", kind="field", box=[1, 1, 50, 20])]
+        )
+        == []
     )
 
 

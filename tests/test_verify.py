@@ -46,3 +46,15 @@ def test_regenerating_keeps_the_operators_policy(contract, tmp_path):
     assert load(Policy, tmp_path / "policy.json").mode == "read_write"
     assert load(Contract, tmp_path / "contract.json") == contract
     compile((tmp_path / "server.py").read_text(), "server.py", "exec")
+
+
+def test_a_field_with_its_own_format_is_not_a_broken_tool(contract, app):
+    real = FakeDriver.set_value
+
+    class Formatted(FakeDriver):
+        def set_value(self, node, value):
+            real(self, node, "$" + value if node.automation_id == "txtMemo" and value else value)
+
+    report = verify(contract, lambda *_: Formatted(app), allow_writes=True, settle=0.2)
+    assert report.ok, report.markdown()
+    assert "memo accept only certain formats" in next(c.detail for c in report.checks if c.kind == "round_trip")

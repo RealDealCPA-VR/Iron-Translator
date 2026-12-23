@@ -18,6 +18,15 @@ from irontranslator.safety import classify, clean, needs_approval, safe_to_open
         ("", Risk.UNKNOWN),
         ("Close Year", Risk.DESTRUCTIVE),
         ("Refresh List", Risk.READ),
+        ("Submit Report", Risk.EXTERNAL),
+        ("Release Settings", Risk.UNKNOWN),  # a harmless noun does not vouch for the verb
+        ("Cancel", Risk.NAVIGATE),
+        ("Cancel Order", Risk.UNKNOWN),
+        ("Close Account", Risk.UNKNOWN),
+        ("Reopen Period", Risk.DESTRUCTIVE),
+        ("Copy Client", Risk.WRITE),
+        ("Noise Filter", Risk.UNKNOWN),
+        ("L\u00f6schen", Risk.UNKNOWN),
     ],
 )
 def test_classify(label, risk):

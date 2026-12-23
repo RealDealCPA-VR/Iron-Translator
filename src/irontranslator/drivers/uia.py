@@ -1,5 +1,8 @@
-"""Windows UI Automation driver. It reads a window's tree in one cross-process call and acts through
-control patterns, so it does not move the mouse or need the window in front (vision mode does)."""
+"""Windows UI Automation driver. It acts through control patterns and window messages, so it does not move the
+mouse or need the window in front (vision mode does).
+
+A window is read one level at a time, and reading stops at tables: a list can hold a million rows, and only
+`rows` has any business with them."""
 
 from __future__ import annotations
 
@@ -9,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +20,7 @@ import psutil
 
 from ..errors import IronError
 from ..safety import clean
-from .base import Node
+from .base import Node, poll
 
 if sys.platform != "win32":  # pragma: no cover
     raise ImportError("The UI Automation driver needs Windows.")
@@ -59,26 +63,35 @@ PATTERNS = {
         U.UIA_IsRangeValuePatternAvailablePropertyId,
         U.IUIAutomationRangeValuePattern,
     ),
-    "window": (U.UIA_WindowPatternId, U.UIA_IsWindowPatternAvailablePropertyId, U.IUIAutomationWindowPattern),
+    "grid": (U.UIA_GridPatternId, U.UIA_IsGridPatternAvailablePropertyId, U.IUIAutomationGridPattern),
+    "table": (U.UIA_TablePatternId, U.UIA_IsTablePatternAvailablePropertyId, U.IUIAutomationTablePattern),
+    "items": (
+        U.UIA_ItemContainerPatternId,
+        U.UIA_IsItemContainerPatternAvailablePropertyId,
+        U.IUIAutomationItemContainerPattern,
+    ),
     "legacy": (
         U.UIA_LegacyIAccessiblePatternId,
         U.UIA_IsLegacyIAccessiblePatternAvailablePropertyId,
         U.IUIAutomationLegacyIAccessiblePattern,
     ),
 }
-ROW_ROLES = ("DataItem", "ListItem", "TreeItem")
+ROW_ROLES = {"DataItem", "ListItem", "TreeItem"}
+# Nothing inside these belongs to the screen's structure: it is data, or the control's own plumbing.
+CLOSED = {
+    *("DataGrid", "Table", "List", "Tree", "Header", "TitleBar", "ScrollBar", "Text", "Edit", "Document"),
+    *("Button", "CheckBox", "RadioButton", "Hyperlink", "Image", "Slider", "ProgressBar", "Thumb"),
+}
 _PROPS = [
     U.UIA_ControlTypePropertyId,
     U.UIA_NamePropertyId,
     U.UIA_AutomationIdPropertyId,
     U.UIA_ClassNamePropertyId,
     U.UIA_IsEnabledPropertyId,
-    U.UIA_IsOffscreenPropertyId,
     U.UIA_IsPasswordPropertyId,
     U.UIA_BoundingRectanglePropertyId,
     U.UIA_NativeWindowHandlePropertyId,
     U.UIA_ValueIsReadOnlyPropertyId,
-    U.UIA_ProcessIdPropertyId,
     *(p[1] for p in PATTERNS.values()),
 ]
 
@@ -96,7 +109,7 @@ class UiaDriver:
         self._uia = comtypes.CoCreateInstance(U.CUIAutomation8._reg_clsid_, interface=U.IUIAutomation2)
         self._uia.ConnectionTimeout = 3000
         self._uia.TransactionTimeout = 8000
-        self._cache = self._request(U.TreeScope_Subtree)
+        self._level = self._request(U.TreeScope_Element | U.TreeScope_Children)
         self._shallow = self._request(U.TreeScope_Element)
 
     # ---- attach and launch -------------------------------------------------------------------------------
@@ -121,16 +134,17 @@ class UiaDriver:
 
     @classmethod
     def launch(cls, exe: str | Path, args: list[str] | None = None, wait: float = 20.0) -> UiaDriver:
-        proc = subprocess.Popen([str(exe), *(args or [])], cwd=str(Path(exe).parent))
+        exe = Path(exe).resolve()
+        proc = subprocess.Popen([str(exe), *(args or [])], cwd=exe.parent)
         end = time.monotonic() + wait
         while time.monotonic() < end:
             if proc.poll() is not None:
-                raise IronError("APP_NOT_RUNNING", f"{Path(exe).name} exited with code {proc.returncode} at start.")
+                raise IronError("APP_NOT_RUNNING", f"{exe.name} exited with code {proc.returncode} at start.")
             driver = cls(proc.pid)
             if driver.windows():
                 return driver
             time.sleep(0.15)
-        raise IronError("APP_NOT_RUNNING", f"{Path(exe).name} showed no window within {wait:.0f} s.")
+        raise IronError("APP_NOT_RUNNING", f"{exe.name} showed no window within {wait:.0f} s.")
 
     def alive(self) -> bool:
         return self._proc.is_running() and self._proc.status() != psutil.STATUS_ZOMBIE
@@ -173,17 +187,35 @@ class UiaDriver:
                 node = self._node(self._uia.ElementFromHandleBuildCache(ctypes.c_void_p(h), self._shallow))
             except comtypes.COMError:
                 continue
-            if node.role in ("Window", "Pane") and node.name:
+            # Many old programs show message boxes with an empty title bar. A window with no title bar at all is
+            # something else, such as an open WPF menu.
+            titled = user32.GetWindowLongW(ctypes.c_void_p(h), -16) & 0x00C00000 == 0x00C00000  # WS_CAPTION
+            if node.role in {"Window", "Pane"} and (node.name or titled):
+                # A window behind a modal one is disabled. Ask Windows: WPF still calls such a window enabled.
+                node.enabled = bool(user32.IsWindowEnabled(ctypes.c_void_p(h)))
                 nodes.append(node)
         return nodes
 
     def tree(self, window: Node) -> Node:
         try:
-            return self._node(window.ref.BuildUpdatedCache(self._cache), deep=True)
+            return self._read(window.ref)
         except comtypes.COMError as e:
             raise IronError("BACKEND_ERROR", f"Could not read the window '{window.name}': {e}") from e
 
-    def _node(self, el: Any, deep: bool = False) -> Node:
+    def _read(self, el: Any) -> Node:
+        el = el.BuildUpdatedCache(self._level)
+        node = self._node(el)
+        for child in _elements(el.GetCachedChildren()):
+            shallow = self._node(child)
+            node.children.append(shallow if shallow.role in CLOSED else self._read(child))
+        box = next((c for c in node.children if c.role == "Edit"), None)
+        if node.role == "ComboBox" and box and any(c.role == "Spinner" for c in node.children):
+            # A WinForms number box calls itself a combo box, and its value lives in the text box inside it.
+            node.role, node.ref, node.children = "Spinner", box.ref, []
+            node.patterns, node.read_only = box.patterns, box.read_only
+        return node
+
+    def _node(self, el: Any) -> Node:
         get = el.GetCachedPropertyValue
         r = el.CachedBoundingRectangle
         hwnd = el.CachedNativeWindowHandle
@@ -197,17 +229,12 @@ class UiaDriver:
             class_name=stable_class(el.CachedClassName or ""),
             patterns={n for n, p in PATTERNS.items() if n != "legacy" and get(p[1])},
             enabled=bool(el.CachedIsEnabled),
-            offscreen=bool(el.CachedIsOffscreen),
             password=bool(el.CachedIsPassword),
             rect=(r.left, r.top, r.right - r.left, r.bottom - r.top),
             ref=el,
             handle=int(hwnd or 0),
         )
         node.read_only = "value" in node.patterns and bool(get(U.UIA_ValueIsReadOnlyPropertyId))
-        if deep:
-            children = el.GetCachedChildren()
-            for i in range(children.Length if children else 0):
-                node.children.append(self._node(children.GetElement(i), deep=True))
         return node
 
     def _pattern(self, node: Node, name: str) -> Any:
@@ -227,7 +254,7 @@ class UiaDriver:
             return found
         for h in self._hwnds():
             try:
-                top = self._node(self._uia.ElementFromHandleBuildCache(ctypes.c_void_p(h), self._cache), deep=True)
+                top = self._read(self._uia.ElementFromHandle(ctypes.c_void_p(h)))
             except comtypes.COMError:
                 continue
             if top.role == "Menu":
@@ -241,17 +268,16 @@ class UiaDriver:
                 Node(role="MenuItem", name=text, enabled=on, patterns={"expand"} if sub else {"invoke"})
                 for text, _, sub, on in classic
             ]
-        bars = [n for n in self.tree(window).walk() if n.role == "MenuBar" and n.automation_id != "SystemMenuBar"]
+        bars = [n for n in self.tree(window).walk() if n.role in {"MenuBar", "Menu"}]
         items = [n for bar in bars for c in bar.children for n in _top_items(c)]
         for name in path:
             item = next((n for n in items if clean(n.name) == name), None)
             if item is None:
                 raise IronError("ELEMENT_NOT_FOUND", f"Menu '{name}' was not found.", path=path)
             items = self._submenu(item)  # WinForms lists the items without opening the menu
-            if not items:
-                how = "expand" if "expand" in item.patterns else "invoke"
-                self._act(lambda it=item, h=how: getattr(self._pattern(it, h), h.capitalize())())
-                items = self._until(lambda it=item: self._submenu(it)) or []
+            if not items and "expand" in item.patterns:  # only ever expand: this may be a command, not a menu
+                self._act(lambda it=item: self._pattern(it, "expand").Expand())
+                items = poll(lambda it=item: self._submenu(it), 2.0) or []
         return items
 
     def _classic_menu(self, window: Node, path: list[str]) -> list[tuple[str, int, int, bool]] | None:
@@ -287,13 +313,14 @@ class UiaDriver:
         if item is None:
             raise IronError("ELEMENT_NOT_FOUND", f"Menu '{' > '.join(path)}' was not found.", path=path)
         self._require_enabled(item)
-        if not window.class_name.startswith("WindowsForms"):
+        if not parents or not window.class_name.startswith("WindowsForms"):
             self.invoke(item)
             return
         # WinForms: open the menu for real, then post a click to the drop-down's own window. The drop-down
         # closes by itself if another program takes the focus. Until the last click nothing has been chosen,
         # so opening it again is safe.
-        for _ in range(3):
+        end = time.monotonic() + 2 * self.action_timeout
+        while time.monotonic() < end:
             node = self._open_to(window, path)
             if node is not None:
                 _post_click(self._popup_at(node), node.rect)
@@ -309,7 +336,7 @@ class UiaDriver:
 
         self.invoke(next(n for n in self.menu(window, []) if clean(n.name) == path[0]))
         for depth in range(1, len(path)):
-            node = self._until(lambda d=depth: shown(d), 1.0)
+            node = poll(lambda d=depth: shown(d), 1.0)
             if node is None or depth == len(path) - 1:
                 return node
             _post_click(self._popup_at(node), node.rect)
@@ -336,15 +363,18 @@ class UiaDriver:
 
     # ---- actions -----------------------------------------------------------------------------------------
 
-    def _until(self, check: Any, timeout: float = 2.0) -> Any:
-        end = time.monotonic() + timeout
-        while True:
-            result = check()
-            if result or time.monotonic() > end:
-                return result
+    def wait_idle(self, window: Node, timeout: float) -> bool:
+        """Wait until the program has dealt with what it was sent, or is waiting in a dialog of its own."""
+        answer = ctypes.c_size_t()
+        for _ in range(2):  # Windows delivers this message ahead of a posted click, so the second one counts
             time.sleep(0.05)
+            hwnd, ms = ctypes.c_void_p(window.handle), int(timeout * 1000)
+            done = user32.SendMessageTimeoutW(hwnd, 0, None, None, 0, ms, ctypes.byref(answer))  # WM_NULL
+            if not done and user32.IsWindow(hwnd):
+                return False
+        return True
 
-    def _act(self, fn: Any) -> None:
+    def _act(self, fn: Callable[[], Any]) -> None:
         """Run an action without waiting forever: a button that opens a modal dialog may not return
         until the dialog closes, which is normal and not a failure."""
         problem: list[BaseException] = []
@@ -356,19 +386,21 @@ class UiaDriver:
             except BaseException as e:  # handed to the caller below
                 problem.append(e)
 
-        before = len(self._hwnds())
+        before = set(self._hwnds())
         thread = threading.Thread(target=work, daemon=True)
         thread.start()
         end = time.monotonic() + self.action_timeout
         while thread.is_alive() and time.monotonic() < end:
             thread.join(0.05)
-            if thread.is_alive() and len(self._hwnds()) > before:
+            if thread.is_alive() and set(self._hwnds()) - before:
                 return
         if problem:
             e = problem[0]
             if isinstance(e, IronError):
                 raise e
             raise IronError("ACTION_FAILED", f"The application rejected the action: {e}") from e
+        if thread.is_alive():
+            raise IronError("OUTCOME_UNKNOWN", f"The application did not answer within {self.action_timeout:.0f} s.")
 
     def _require_enabled(self, node: Node) -> None:
         if not node.ref.CurrentIsEnabled:
@@ -435,7 +467,7 @@ class UiaDriver:
 
     def _expanded(self, node: Node) -> list[Node]:
         self._act(lambda: self._pattern(node, "expand").Expand())
-        return self._until(lambda: [n for n in self.tree(node).walk() if n.role == "ListItem"]) or []
+        return poll(lambda: [n for n in self.tree(node).walk() if n.role == "ListItem"], 2.0) or []
 
     def _collapse(self, node: Node) -> None:
         self._act(lambda: self._pattern(node, "expand").Collapse())
@@ -489,15 +521,63 @@ class UiaDriver:
         return items
 
     def columns(self, node: Node) -> list[str]:
-        return [n.name for n in self.tree(node).walk() if n.role == "HeaderItem" and n.name]
+        if "table" in node.patterns:
+            found = [e.CurrentName for e in _elements(self._pattern(node, "table").GetCurrentColumnHeaders())]
+            if any(found):
+                return [n for n in found if n]
+        for child in _elements(node.ref.BuildUpdatedCache(self._level).GetCachedChildren()):
+            role = ROLES.get(child.CachedControlType)
+            if role == "Header" or (role == "Custom" and node.role == "Table"):
+                cells = [self._node(c) for c in _elements(child.BuildUpdatedCache(self._level).GetCachedChildren())]
+                # WinForms: the first row holds the headers, after a corner cell that has no value.
+                return [c.name for c in cells if c.name and (c.role == "HeaderItem" or "value" in c.patterns)]
+        return []
 
     def rows(self, node: Node, limit: int, offset: int) -> tuple[list[list[str]], int]:
-        items = [n for n in self.tree(node).walk() if n.role in ROW_ROLES]
+        if "grid" in node.patterns:
+            grid = self._pattern(node, "grid")
+            total, width = grid.CurrentRowCount, grid.CurrentColumnCount
+            page = range(offset, min(offset + limit, total))
+            return [[self._text(grid.GetItem(r, c)) for c in range(width)] for r in page], total
+        if node.role == "Tree":
+            names = [n.name for c in self._children(node) for n in self._read(c.ref).walk() if n.role == "TreeItem"]
+            return [[n] for n in names[offset : offset + limit]], len(names)
+        if node.role == "Table":  # the WinForms data grid
+
+            def cells(row: Node) -> list[str]:
+                return [self._text(c.ref) for c in self._children(row) if c.role == "DataItem"]
+
+            lines = [c for c in self._children(node) if c.role == "Custom"]
+            if lines and not cells(lines[0]):
+                del lines[0]  # the headers
+            if lines and not any(cells(lines[-1])):
+                del lines[-1]  # the blank line for typing a new row
+            return [cells(r) for r in lines[offset : offset + limit]], len(lines)
+        if "items" in node.patterns:  # a list that makes its rows only as they scroll into view
+            found, item = [], None
+            container = self._pattern(node, "items")
+            while item := container.FindItemByProperty(item, 0, None):
+                found.append(item)
+            return [[self._text(i)] for i in found[offset : offset + limit]], len(found)
+        items = [c for c in self._children(node) if c.role in ROW_ROLES]
         out = []
         for item in items[offset : offset + limit]:
-            cells = [c.name for c in item.children if c.role in ("Text", "Edit", "Custom", "DataItem")]
+            cells = [
+                self._text(c.ref) for c in self._children(item) if c.role in {"Text", "Edit", "Custom", "DataItem"}
+            ]
             out.append(cells or [item.name])
         return out, len(items)
+
+    def _children(self, node: Node) -> list[Node]:
+        return [self._node(c) for c in _elements(node.ref.BuildUpdatedCache(self._level).GetCachedChildren())]
+
+    def _text(self, el: Any) -> str:
+        """What a cell shows. Its name can be its position ("Amount Row 3"), so its value comes first."""
+        if not el:
+            return ""
+        node = self._node(el.BuildUpdatedCache(self._shallow))
+        text = (self._pattern(node, "value").CurrentValue if "value" in node.patterns else node.name) or ""
+        return "" if text == "(null)" else text
 
     def close_window(self, window: Node) -> None:
         user32.PostMessageW(ctypes.c_void_p(window.handle), 0x0010, 0, 0)  # WM_CLOSE, the same as Cancel
@@ -526,58 +606,25 @@ class UiaDriver:
             dc.DeleteDC()
             win32gui.ReleaseDC(hwnd, source)
 
-    def _to_front(self, window: Node) -> int:
+    def click_at(self, window: Node, fx: float, fy: float) -> None:
         hwnd = window.ref.CurrentNativeWindowHandle
         user32.SetForegroundWindow(ctypes.c_void_p(hwnd))
-        if not self._until(lambda: user32.GetForegroundWindow() == hwnd, 1.0):
+        if not poll(lambda: user32.GetForegroundWindow() == hwnd, 1.0):
             raise IronError("ACTION_FAILED", f"Windows would not bring '{window.name}' to the front.")
-        return hwnd
-
-    def click_at(self, window: Node, fx: float, fy: float, button: str = "left", count: int = 1) -> None:
-        x, y, w, h = _hwnd_rect(self._to_front(window))
+        x, y, w, h = _hwnd_rect(hwnd)
         px, py = int(x + fx * w), int(y + fy * h)
         user32.SetCursorPos(px, py)
         pid = ctypes.c_ulong()
-        point = ctypes.wintypes.POINT(px, py)
-        user32.GetWindowThreadProcessId(ctypes.c_void_p(user32.WindowFromPoint(point)), ctypes.byref(pid))
+        under = user32.WindowFromPoint(ctypes.wintypes.POINT(px, py))
+        user32.GetWindowThreadProcessId(ctypes.c_void_p(under), ctypes.byref(pid))
         if pid.value != self.pid:
             raise IronError("ACTION_FAILED", "Another program covers that point; nothing was clicked.")
-        down, up = (0x0002, 0x0004) if button == "left" else (0x0008, 0x0010)
-        for _ in range(count):
-            user32.mouse_event(down, 0, 0, 0, 0)
-            user32.mouse_event(up, 0, 0, 0, 0)
+        user32.mouse_event(0x0002, 0, 0, 0, 0)  # left button down, then up
+        user32.mouse_event(0x0004, 0, 0, 0, 0)
 
-    def type_text(self, window: Node, text: str) -> None:
-        import win32com.client
 
-        self._to_front(window)
-        escaped = "".join(f"{{{c}}}" if c in "+^%~(){}[]" else c for c in text)
-        win32com.client.Dispatch("WScript.Shell").SendKeys(escaped)
-
-    def press(self, window: Node, keys: str) -> None:
-        import win32com.client
-
-        names = {
-            "return": "{ENTER}",
-            "enter": "{ENTER}",
-            "tab": "{TAB}",
-            "escape": "{ESC}",
-            "up": "{UP}",
-            "down": "{DOWN}",
-            "left": "{LEFT}",
-            "right": "{RIGHT}",
-            "home": "{HOME}",
-            "end": "{END}",
-            "backspace": "{BACKSPACE}",
-            "page_up": "{PGUP}",
-            "page_down": "{PGDN}",
-        }
-        *mods, key = keys.lower().split("+")
-        prefix = "".join({"ctrl": "^", "shift": "+", "alt": "%"}[m] for m in mods)
-        if key not in names and len(key) != 1:
-            raise IronError("ACTION_FAILED", f"Key '{keys}' is not supported.")
-        self._to_front(window)
-        win32com.client.Dispatch("WScript.Shell").SendKeys(prefix + names.get(key, key))
+def _elements(array: Any) -> list[Any]:
+    return [array.GetElement(i) for i in range(array.Length)] if array else []
 
 
 def _hwnd_rect(hwnd: int) -> tuple[int, int, int, int]:
@@ -587,6 +634,8 @@ def _hwnd_rect(hwnd: int) -> tuple[int, int, int, int]:
 
 
 def _post_click(hwnd: int, rect: tuple[int, int, int, int]) -> None:
+    if not hwnd:
+        raise IronError("ACTION_FAILED", "The menu closed before it could be used.")
     point = ctypes.wintypes.POINT(rect[0] + rect[2] // 2, rect[1] + rect[3] // 2)
     user32.ScreenToClient(ctypes.c_void_p(hwnd), ctypes.byref(point))
     where = (point.y << 16) | (point.x & 0xFFFF)

@@ -9,7 +9,9 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from .errors import IronError
 
 SCHEMA_VERSION = "1.0"
 
@@ -70,10 +72,9 @@ class Element(Model):
 class Step(Model):
     """One action. `element` is a key in the contract; `param` names the input that supplies the value."""
 
-    op: Literal["select_tab", "menu", "open_dialog", "close_dialog", "set", "invoke", "read", "read_table", "com_call"]
+    op: Literal["select_tab", "open_dialog", "set", "invoke", "read", "read_table", "com_call"]
     element: str = ""
     param: str = ""
-    path: list[str] = []
 
 
 class Screen(Model):
@@ -205,10 +206,18 @@ class Policy(Model):
 def save(obj: BaseModel, path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(obj.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    tmp.write_text(obj.model_dump_json(indent=2) + "\n", encoding="utf-8", newline="\n")
     tmp.replace(path)
     return path
 
 
 def load[T: BaseModel](cls: type[T], path: Path) -> T:
-    return cls.model_validate_json(path.read_text(encoding="utf-8"))
+    try:
+        return cls.model_validate_json(path.read_text(encoding="utf-8"))
+    except (OSError, ValidationError) as e:
+        what = (
+            "; ".join(f"{'.'.join(map(str, x['loc'])) or 'file'}: {x['msg']}" for x in e.errors()[:3])
+            if (isinstance(e, ValidationError))
+            else e.strerror
+        )
+        raise IronError("BAD_FILE", f"{path} could not be read: {what}") from e

@@ -565,9 +565,7 @@
         "op": {
           "enum": [
             "select_tab",
-            "menu",
             "open_dialog",
-            "close_dialog",
             "set",
             "invoke",
             "read",
@@ -586,14 +584,6 @@
           "default": "",
           "title": "Param",
           "type": "string"
-        },
-        "path": {
-          "default": [],
-          "items": {
-            "type": "string"
-          },
-          "title": "Path",
-          "type": "array"
         }
       },
       "required": [

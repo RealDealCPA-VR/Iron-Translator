@@ -7,6 +7,7 @@ from typing import Any
 CODES = {
     "INVALID_ARGUMENTS": (1001, "Fix the arguments and call again."),
     "UNKNOWN_CAPABILITY": (1002, "List the tools to see what this adapter offers."),
+    "BAD_FILE": (1003, "Correct the file, or restore it from the workspace's history folder."),
     "READ_ONLY": (2001, "The operator can allow writes by setting mode to read_write in policy.json."),
     "NOT_APPROVED": (2002, "The operator must approve this tool by name in policy.json."),
     "BLOCKED": (2003, "The operator has blocked this tool in policy.json."),
@@ -19,6 +20,7 @@ CODES = {
     "ELEMENT_NOT_READY": (4003, "The control is disabled or read-only in the application's current state."),
     "ACTION_FAILED": (4004, "The application did not accept the action."),
     "READBACK_MISMATCH": (4005, "The application changed the typed value. Nothing was submitted; check the format."),
+    "OUTCOME_UNKNOWN": (4006, "Do not repeat the call. Read the screen first, to see whether it took effect."),
     "BACKEND_ERROR": (5001, "See the message from the application or SDK."),
     "UNSUPPORTED": (5002, "This route is not supported on this machine."),
 }

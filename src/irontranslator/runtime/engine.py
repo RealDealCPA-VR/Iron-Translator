@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import json
+import sys
 import time
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import jsonschema
 
-from ..drivers.base import Driver, Node
+from ..drivers.base import Driver, Node, poll
 from ..errors import IronError
-from ..identify import buttons, status_text, texts
+from ..identify import buttons, slug, status_text, texts
 from ..mapping.build import approval_needed, is_read
-from ..models import Capability, Contract, Element, Policy, load, now
+from ..models import Capability, Contract, Policy, load, now
 from ..safety import SIGN_IN
 from .navigate import Navigator
 
@@ -40,6 +42,7 @@ class Engine:
         settle: float = 2.0,
     ):
         self.contract, self.audit_file, self.settle = contract, audit, settle
+        self.patience = 30.0  # seconds a save may take before its outcome counts as unknown
         self._policy_source = policy or Policy()
         self._connect = connect
         self._driver: Driver | None = None
@@ -82,10 +85,9 @@ class Engine:
             self._driver = self._connect(self.contract, self.policy)
         return self._driver
 
-    def version_note(self) -> str:
-        """Empty when the running program is the one that was mapped."""
-        exe = self.driver().exe()
-        if not exe:
+    def version_note(self, exe: str) -> str:
+        """Empty when this program is the one that was mapped."""
+        if not exe or not Path(exe).exists():
             return ""
         from ..discover.binary import identify, sha256
 
@@ -97,7 +99,10 @@ class Engine:
         )
 
     def status(self) -> dict[str, Any]:
-        shown = {c.id for c in self.visible()}
+        try:
+            shown = {c.id for c in self.visible()}
+        except IronError as e:
+            return e.to_dict()
         out: dict[str, Any] = {
             "success": True,
             "application": self.contract.app.name,
@@ -120,7 +125,7 @@ class Engine:
         try:
             self._driver = None  # look again: the program may have been restarted
             Navigator(self.driver(), self.contract.model, self.settle)
-            out |= {"connected": True, "ready": True, "version_warning": self.version_note()}
+            out |= {"connected": True, "ready": True, "version_warning": self.version_note(self.driver().exe())}
         except IronError as e:
             out |= {"connected": e.name not in {"APP_NOT_RUNNING"}, "ready": False, "problem": e.to_dict()}
         return out
@@ -180,42 +185,39 @@ class Engine:
 
     def _ui_call(self, cap: Capability, args: dict[str, Any], dry_run: bool) -> dict[str, Any]:
         driver = self.driver()
-        warning = self.version_note()
-        if warning and not is_read(cap) and not dry_run and not self.policy.allow_version_mismatch:
-            raise IronError("VERSION_CHANGED", warning)
+        warning = self.version_note(driver.exe())
+        if not is_read(cap) and not dry_run:
+            self._require_version(warning)
         nav = Navigator(driver, self.contract.model, self.settle)
         screen = self.contract.model.screen(cap.screen)
         result: dict[str, Any] = {"success": True}
         try:
             nav.go(screen.entry if screen else [])
             if cap.kind == "read":
-                root = driver.tree(nav.window)
-                from ..identify import resolve
-
-                result["fields"] = {
-                    s.param: driver.get_value(resolve(self._elements[s.element], root)) for s in cap.steps
-                }
+                nodes = nav.find_all([self._elements[s.element] for s in cap.steps])
+                result["fields"] = {s.param: driver.get_value(n) for s, n in zip(cap.steps, nodes, strict=True)}
             elif cap.kind == "table":
                 result |= self._table(cap, args, nav, driver)
             elif dry_run:
                 result |= self._plan(cap, args, nav, driver)
             else:
                 result |= self._write(cap, args, nav, driver)
-        except IronError:
+        finally:
             self._leave(nav)
-            raise
-        self._leave(nav)
         if warning:
             result["warning"] = warning
         return result
 
-    @staticmethod
-    def _leave(nav: Navigator) -> None:
+    def _require_version(self, warning: str) -> None:
+        if warning and not self.policy.allow_version_mismatch:
+            raise IronError("VERSION_CHANGED", warning)
+
+    def _leave(self, nav: Navigator) -> None:
         """Close what we opened. If that fails, the next call reports the window that is in the way."""
         try:
             nav.leave()
-        except IronError:
-            pass
+        except Exception:
+            self._driver = None
 
     def _table(self, cap: Capability, args: dict, nav: Navigator, driver: Driver) -> dict[str, Any]:
         element = self._elements[cap.steps[0].element]
@@ -232,11 +234,9 @@ class Engine:
         }
 
     def _targets(self, cap: Capability, args: dict, nav: Navigator) -> list[tuple[str, Node, Any]]:
-        return [
-            (s.param, nav.find(self._elements[s.element]), args[s.param])
-            for s in cap.steps
-            if s.op == "set" and s.param in args
-        ]
+        steps = [s for s in cap.steps if s.op == "set" and s.param in args]
+        nodes = nav.find_all([self._elements[s.element] for s in steps]) if steps else []
+        return [(s.param, n, args[s.param]) for s, n in zip(steps, nodes, strict=True)]
 
     def _plan(self, cap: Capability, args: dict, nav: Navigator, driver: Driver) -> dict[str, Any]:
         plan = [{"set": p, "from": driver.get_value(n), "to": v} for p, n, v in self._targets(cap, args, nav)]
@@ -244,7 +244,7 @@ class Engine:
             if s.op == "invoke":
                 element = self._elements[s.element]
                 if element.visual_hash:
-                    self._look(element, nav, driver)
+                    nav.look(element)
                 elif element.role != "MenuItem":
                     nav.find(element)
                 plan.append({"press": element.label})
@@ -256,50 +256,42 @@ class Engine:
             before = driver.get_value(node)
             driver.set_value(node, value)
             actual = driver.get_value(node)
-            if str(actual).strip() != str(value).strip():
+            if actual != value and str(actual).strip() != str(value).strip():
                 raise IronError("READBACK_MISMATCH", f"'{param}' does not hold the value that was typed.", field=param)
             written[param] = {"from": before, "to": actual}
         out: dict[str, Any] = {"dry_run": False, "written": written}
-        press = [self._elements[s.element] for s in cap.steps if s.op == "invoke"]
-        for element in press:
+        press = next((self._elements[s.element] for s in cap.steps if s.op == "invoke"), None)
+        if press:
             known = {w.handle for w in driver.windows()}
-            if element.visual_hash:
-                self._look(element, nav, driver)
-                x, y, w, h = element.rect
-                driver.click_at(nav.window, x + w / 2, y + h / 2)
-            else:
-                nav.press(element)
-            out["pressed"] = element.label
-            out |= self._aftermath(driver, nav, known)
+            nav.press(press)
+            out["pressed"] = press.label
+            try:
+                out |= self._aftermath(driver, nav, known)
+            except Exception as e:  # the press cannot be taken back, so this must not read as "nothing happened"
+                raise IronError(
+                    "OUTCOME_UNKNOWN", f"'{press.label}' was pressed, but what followed could not be read: {e}"
+                ) from e
         return out
-
-    @staticmethod
-    def _look(element: Element, nav: Navigator, driver: Driver) -> None:
-        """A control known only by sight must still look the same, in the same place, before it is clicked."""
-        from ..pixels import crop, dhash, distance
-
-        if distance(dhash(crop(driver.capture(nav.window), element.rect)), element.visual_hash) > 8:
-            raise IronError(
-                "ELEMENT_NOT_FOUND", f"'{element.label}' does not look the way it did.", element=element.key
-            )
 
     def _aftermath(self, driver: Driver, nav: Navigator, known: set[int]) -> dict[str, Any]:
         """What the application did next. A message box is its answer, so pass the words on."""
+        if driver.alive() and not driver.wait_idle(nav.stack[0], self.patience):
+            raise IronError("OUTCOME_UNKNOWN", f"it was still busy after {self.patience:.0f} s.")
         if not driver.alive():
             return {"application_closed": True}
-        found = nav.wait(lambda: [w for w in driver.windows() if w.handle not in known], 0.6)
+        found = poll(lambda: [w for w in driver.windows() if w.handle not in known], 0.6)
         messages = []
-        for window in reversed(found or []):
+        for window in reversed(found):
             tree = driver.tree(window)
             message = {"title": window.name, "text": " ".join(texts(tree))}
             choices = buttons(tree)
             if SIGN_IN.search(window.name):
                 message["left_open"] = "It asks for a sign-in, which a person must complete."
-            elif len(choices) == 1:
+            elif len(choices) == 1 and slug(choices[0].name) in {"ok", "close"}:
                 driver.invoke(choices[0])
-                nav.wait(lambda w=window: w.handle not in {x.handle for x in driver.windows()})
+                poll(lambda w=window: w.handle not in {x.handle for x in driver.windows()}, self.settle)
             else:
-                message["left_open"] = f"It offers a choice a person should make: {[b.name for b in choices]}"
+                message["left_open"] = f"A person should deal with it. Its buttons: {[b.name for b in choices]}"
             messages.append(message)
         out: dict[str, Any] = {}
         if messages:
@@ -308,7 +300,9 @@ class Engine:
                 "note": "The application answered with a message. Read it: the action may have been refused.",
             }
         windows = driver.windows()
-        status = status_text(driver.tree(windows[0])) if windows and windows[0].enabled else ""
+        if not windows:
+            return out | {"application_closed": True}
+        status = status_text(driver.tree(windows[0])) if windows[0].enabled else ""
         return out | ({"status_bar": status} if status else {})
 
     def _com_call(self, cap: Capability, args: dict, dry_run: bool) -> dict[str, Any]:
@@ -320,6 +314,7 @@ class Engine:
                 "plan": [{"call": cap.title, "arguments": sorted(args)}],
                 "note": "Nothing was called. Call again with dry_run false to do this.",
             }
+        self._require_version(self.version_note(self.contract.app.exe))
         import pythoncom
         import win32com.client
 
@@ -328,16 +323,30 @@ class Engine:
             self._com[spec["progid"]] = target
             ole = target._oleobj_
             dispid = ole.GetIDsOfNames(spec["member"])
-            given = [args.get(p, pythoncom.Missing) for p in spec["params"]]
+            types = cap.input_schema["properties"]
+            given = [_native(args[p], types[p]) if p in args else pythoncom.Missing for p in spec["params"]]
             while given and given[-1] is pythoncom.Missing:
                 given.pop()
             how = pythoncom.DISPATCH_PROPERTYGET if spec["kind"] == "get" else pythoncom.DISPATCH_METHOD
             value = ole.Invoke(dispid, 0, how, True, *given)
         except pythoncom.com_error as e:
             self._com.pop(spec["progid"], None)
+            if e.hresult & 0xFFFFFFFF == 0x80040154:  # class not registered, for a program of this bitness
+                bits = 64 if sys.maxsize > 2**32 else 32
+                raise IronError("UNSUPPORTED", f"{spec['progid']} is not available to {bits}-bit Python.") from e
             detail = (e.excepinfo[2] if e.excepinfo else "") or e.strerror
             raise IronError("BACKEND_ERROR", f"{cap.title} failed: {detail}", hresult=e.hresult & 0xFFFFFFFF) from e
         return {"success": True, "dry_run": False, "result": _plain(value)}
+
+
+def _native(value: Any, schema: dict) -> Any:
+    """COM reads a date in text the way the computer's region writes dates, so never hand it text."""
+    if schema.get("format") != "date-time":
+        return value
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        raise IronError("INVALID_ARGUMENTS", "A date must look like 2026-01-31 or 2026-01-31T09:30:00.") from None
 
 
 def _plain(value: Any) -> Any:

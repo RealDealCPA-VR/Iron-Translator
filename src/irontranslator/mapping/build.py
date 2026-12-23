@@ -47,9 +47,12 @@ def _unique(caps: list[Capability]) -> list[Capability]:
     return caps
 
 
-def field_schema(e: Element) -> dict:
-    if e.role in {"CheckBox", "RadioButton"}:
-        schema: dict = {"type": "boolean"}
+def field_schema(e: Element, write: bool = False) -> dict:
+    schema: dict
+    if e.role == "RadioButton" and write:
+        schema = {"enum": [True]}  # it is cleared by choosing another one
+    elif e.role in {"CheckBox", "RadioButton"}:
+        schema = {"type": "boolean"}
     elif e.role in {"Spinner", "Slider"} and "range" in e.patterns:
         schema = {"type": "number"}
     else:
@@ -60,7 +63,7 @@ def field_schema(e: Element) -> dict:
 
 
 def _inputs(fields: list[Element], write: bool) -> dict:
-    props = {e.param: field_schema(e) for e in fields}
+    props = {e.param: field_schema(e, write) for e in fields}
     if write:
         props["dry_run"] = DRY_RUN
     return {"type": "object", "properties": props, "additionalProperties": False}
@@ -139,7 +142,8 @@ def _screen_capabilities(model: AppModel, screen: Screen) -> list[Capability]:
         words = slug(e.label)
         if not words or (screen.kind == "dialog" and words in _DISMISS):
             continue
-        if e.role == "Button" and not e.visual_hash and writable and (e.risk is Risk.WRITE or words in _CONFIRM):
+        acts_on_form = e.risk in {Risk.WRITE, Risk.EXTERNAL, Risk.UNKNOWN} or words in _CONFIRM
+        if e.role == "Button" and not e.visual_hash and writable and acts_on_form:
             caps.append(
                 Capability(
                     id=f"{name}_{words}",
@@ -161,7 +165,9 @@ def _screen_capabilities(model: AppModel, screen: Screen) -> list[Capability]:
         path = [*e.container, e.label] if e.role == "MenuItem" else [screen.title, e.label]
         if e.visual_hash and screen.kind == "dialog":
             continue
-        note = " It asks for more information, which this tool does not supply." if opens_dialog(e.name) else ""
+        views = [s.element.split(":")[-1] for s in screen.entry if s.op == "invoke"]
+        note = f" It first clicks {' and '.join(views)}." if views else ""
+        note += " It asks for more information, which this tool does not supply." if opens_dialog(e.name) else ""
         caps.append(
             Capability(
                 id="_".join(slug(p) for p in path),
@@ -222,7 +228,7 @@ def _com_capability(f: SdkFinding, progid: str, m: SdkMember) -> Capability:
         output_schema=_result(result={}),
         description=(m.doc or f"Call {m.name} on the COM class {progid}.") + " Needs the operator's approval.",
         steps=[Step(op="com_call")],
-        com={"progid": progid, "member": m.name, "kind": m.kind, "params": [p.name for p in params]},
+        com={"progid": progid, "member": m.name, "kind": m.kind, "params": [p.name for p in m.params]},
     )
 
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 import time
 from typing import Literal
 
-from ..drivers.base import Driver, Node
+from ..drivers.base import Driver, Node, poll
 from ..errors import IronError
 from ..identify import FIELD_ROLES, TABLE_ROLES, Flat, flatten, slug
 from ..models import AppIdentity, AppModel, Element, Risk, Screen, Step
@@ -48,7 +48,6 @@ class Explorer:
         common = self._tabs(main, screen, [], set())
         self._record(screen, common)
         screen.elements += menus
-        self._note_opaque(main)
         if self.mode == "navigate":
             for s in list(self.model.screens):
                 self._dialogs(s)
@@ -77,13 +76,16 @@ class Explorer:
         self.actions_left -= 1
         return True
 
-    def _wait(self, check, timeout: float | None = None):
-        end = time.monotonic() + (self.settle if timeout is None else timeout)
-        while True:
-            result = check()
-            if result or time.monotonic() > end:
-                return result
-            time.sleep(0.05)
+    def _steady(self, window: Node) -> Node:
+        """A screen can fill in after it appears. Look until two looks agree."""
+        seen: list = []
+
+        def look() -> Node | None:
+            root = self.driver.tree(window)
+            seen.append([f.signature for f in flatten(root)])
+            return root if seen[-1:] == seen[-2:-1] else None
+
+        return poll(look, self.settle) or self.driver.tree(window)
 
     def _screen_id(self, title: str) -> str:
         base = slug(title) or "screen"
@@ -103,8 +105,7 @@ class Explorer:
             name = n.name
             if facts["name_is_value"]:
                 name, f.label = "", f.label if f.label != clean(name) else ""
-            stem = slug(n.automation_id if not n.automation_id.isdigit() else "") or slug(f.label) or f"{f.index}"
-            key = f"{screen.id}/{n.role.lower()}:{stem}"
+            key = _key(screen.id, f)
             key = key if key not in taken else next(f"{key}#{i}" for i in range(2, 999) if f"{key}#{i}" not in taken)
             taken.add(key)
             param = ""
@@ -161,7 +162,7 @@ class Explorer:
         return Risk.NAVIGATE if role == "TabItem" else classify(label)
 
     def _is_table(self, node: Node) -> bool:
-        return node.role != "List" or bool(node.children) or "selection" in node.patterns
+        return node.role != "List" or bool(node.patterns & {"selection", "grid", "items"})
 
     def _name_is_value(self, node: Node) -> bool:
         if node.password:
@@ -171,21 +172,30 @@ class Explorer:
         except IronError:
             return False
 
-    def _note_opaque(self, main: Node) -> None:
-        area = max(main.rect[2] * main.rect[3], 1)
-        for n in self.driver.tree(main).walk():
-            if n.role in {"Pane", "Custom"} and not n.children and n.rect[2] * n.rect[3] > area * 0.2:
-                self.model.notes.append(
-                    f"The area '{n.name or n.automation_id or n.class_name}' draws its own content, so automation "
-                    "cannot see inside it. Use `iron explore --vision` to map it."
+    def _note_gaps(self, root: Node) -> None:
+        """Say what the map leaves out, so that a missing tool is not a surprise."""
+        area = max(root.rect[2] * root.rect[3], 1)
+        for n in root.walk():
+            name = n.automation_id or n.class_name
+            if "SysDateTimePick" in n.class_name:
+                note = f"The date box '{name}' gets no tool: it takes no text from automation."
+            elif n.role in {"Pane", "Custom"} and not n.children and n.rect[2] * n.rect[3] > area * 0.2:
+                note = (
+                    f"The area '{n.name or name}' draws its own content, so automation cannot see inside it. "
+                    "Use `iron explore --vision` to map it."
                 )
+            else:
+                continue
+            if note not in self.model.notes:
+                self.model.notes.append(note)
 
     # ---- tabs --------------------------------------------------------------------------------------------
 
     def _tabs(self, window: Node, parent: Screen, entry: list[Step], handled: set) -> list[Flat]:
         """Visit each tab. What appears on every tab belongs to the parent; the rest belongs to that tab."""
-        root = self.driver.tree(window)
+        root = self._steady(window)
         self._window_rect = root.rect
+        self._note_gaps(root)
         flats = flatten(root)
         items = [f for f in flats if f.node.role == "TabItem" and f.signature not in handled]
         if self.mode == "observe" or len(items) < 2:
@@ -198,14 +208,9 @@ class Explorer:
             if not self._spend():
                 break
             self.driver.select(self._again(window, item))
-            time.sleep(0.05)
             screen = Screen(id=self._screen_id(item.label), title=item.label, kind="tab", parent=parent.id)
             self.model.screens.append(screen)
-            step = Step(
-                op="select_tab",
-                element=f"{parent.id}/tabitem:{slug(item.node.automation_id) or slug(item.label) or item.index}",
-            )
-            screen.entry = [*entry, step]
+            screen.entry = [*entry, Step(op="select_tab", element=_key(parent.id, item))]
             own = self._tabs(window, screen, screen.entry, handled)
             for f in own:
                 self._look(f)
@@ -235,15 +240,16 @@ class Explorer:
             return []
         found: list[Element] = []
 
-        def visit(path: list[str], depth: int) -> None:
+        def visit(path: list[str]) -> None:
             if not self._spend():
                 return
             for i, item in enumerate(self.driver.menu(window, path)):
                 label = clean(item.name)
                 if not label:
                     continue
-                if (not path or item.children or "expand" in item.patterns) and depth < 4:
-                    visit([*path, label], depth + 1)
+                if "expand" in item.patterns or any(c.role == "MenuItem" for c in item.children):
+                    if len(path) < 4:
+                        visit([*path, label])
                     continue
                 key = f"main/menuitem:{'.'.join(slug(p) for p in [*path, label])}"
                 found.append(
@@ -262,14 +268,14 @@ class Explorer:
                 )
 
         try:
-            visit([], 0)
+            visit([])
         finally:
             self.driver.close_menus(window)
         return found
 
     # ---- dialogs -----------------------------------------------------------------------------------------
 
-    def _dialogs(self, screen: Screen, depth: int = 0) -> None:
+    def _dialogs(self, screen: Screen) -> None:
         for e in list(screen.elements):
             if e.role not in {"Button", "MenuItem", "Hyperlink"}:
                 continue
@@ -293,19 +299,27 @@ class Explorer:
             self.model.skipped.append({"element": opener.key, "label": opener.label, "reason": e.message})
             return
         dialog = Screen(
-            id=self._screen_id(window.name),
-            title=window.name,
+            id=self._screen_id(window.name or opener.label),
+            title=window.name or opener.label,
             kind="dialog",
             parent=screen.id,
             entry=[*screen.entry, step],
         )
         self.model.screens.append(dialog)
-        tree = self.driver.tree(window)
+        tree = self._steady(window)
         self._window_rect = tree.rect
+        self._note_gaps(tree)
         self._record(dialog, flatten(tree))
         if SIGN_IN.search(window.name) or any(e.password for e in dialog.elements):
             self.model.notes.append(f"'{window.name}' asks for credentials; a person must complete it.")
         nav.close(window)
+
+
+def _key(screen_id: str, flat: Flat) -> str:
+    """Win32 control numbers get reused between releases, so they make poor names."""
+    n = flat.node
+    stem = slug("" if n.automation_id.isdigit() else n.automation_id) or slug(flat.label) or str(flat.index)
+    return f"{screen_id}/{n.role.lower()}:{stem}"
 
 
 def _strip_prefix(automation_id: str) -> str:

@@ -3,7 +3,8 @@ from conftest import explore, ledger
 
 from irontranslator.drivers.base import Node
 from irontranslator.errors import IronError
-from irontranslator.identify import flatten, resolve
+from irontranslator.identify import flatten, resolve, slug
+from irontranslator.mapping.build import build_contract
 from irontranslator.models import Element
 
 
@@ -88,3 +89,42 @@ def test_unnamed_fields_take_the_label_beside_them():
         "Window", children=[Node("Text", "Phone:", rect=(10, 10, 60, 20)), Node("Edit", rect=(80, 10, 100, 20))]
     )
     assert flatten(root)[0].label == "Phone"
+
+
+def test_a_text_labels_only_the_nearest_field():
+    root = Node(
+        "Window",
+        children=[
+            Node("Text", "Name:", rect=(10, 10, 40, 16)),
+            Node("Edit", automation_id="a", rect=(60, 10, 100, 20)),
+            Node("ComboBox", automation_id="b", rect=(170, 10, 100, 20)),
+        ],
+    )
+    assert [f.label for f in flatten(root)] == ["Name", ""]
+
+
+def test_a_tab_caption_is_not_a_label():
+    tab = Node(
+        "TabItem",
+        "Orders",
+        children=[Node("Text", "Orders", rect=(10, 0, 40, 16)), Node("List", rect=(10, 20, 90, 90))],
+    )
+    assert [f.label for f in flatten(Node("Window", children=[tab]))] == ["Orders", ""]
+
+
+def test_names_survive_any_alphabet():
+    assert slug("R\u00e9sum\u00e9") == "resume" and slug("\u4fdd\u5b58") == "u4fddu5b58"
+
+
+def test_a_command_on_the_menu_bar_is_mapped_and_not_pressed(app):
+    app.menus["Send Now"] = lambda: app.values.update(sent=True)
+    contract = build_contract(explore(app))
+    assert contract.capability("send_now").risk == "external" and "sent" not in app.values
+
+
+def test_a_radio_button_can_only_be_chosen(app):
+    build = app.build
+    app.build = lambda a: [*build(a), Node("RadioButton", "Cash", "rbCash", patterns={"select"})]
+    contract = build_contract(explore(app))
+    fill = next(c for c in contract.capabilities if c.kind == "fill" and "cash" in c.input_schema["properties"])
+    assert fill.input_schema["properties"]["cash"]["enum"] == [True]

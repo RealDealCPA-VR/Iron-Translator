@@ -1,7 +1,7 @@
 """Compare a contract with the application as it is now, and carry the contract over to the new version.
 
 Matching is fuzzy here, and only here. A confident match keeps the old key, so tool names and arguments do
-not change for callers. A doubtful one is reported for a person to confirm, and its tools stay off."""
+not change for callers. A doubtful one must be settled by a person before the result can be accepted."""
 
 from __future__ import annotations
 
@@ -9,9 +9,12 @@ import re
 from difflib import SequenceMatcher
 from typing import Literal
 
+from pydantic import Field
+
 from ..identify import slug
 from ..mapping.build import approval_needed, build_contract
 from ..models import AppModel, Contract, Discovery, Element, Model, Policy, now
+from ..safety import SEVERITY
 
 HEAL, REVIEW, MARGIN = 0.70, 0.50, 0.08
 _PREFIX = re.compile(r"^(txt|lbl|btn|cmd|cbo|cmb|chk|lst|lv|dg|dgv|grd|tab|rb|opt|num|dt|frm|pnl|mnu)_")
@@ -27,7 +30,7 @@ class Match(Model):
 
 class ToolChange(Model):
     tool: str
-    change: Literal["added", "removed", "inputs_removed", "inputs_added", "relocated"]
+    change: Literal["added", "removed", "unsettled", "inputs_removed", "inputs_added", "inputs_changed", "relocated"]
     detail: str = ""
     breaking: bool = False
 
@@ -36,7 +39,7 @@ class DriftReport(Model):
     app: str
     from_version: str
     to_version: str
-    checked_at: str = now()
+    checked_at: str = Field(default_factory=now)
     program_changed: bool
     verdict: Literal["unchanged", "compatible", "needs_review", "breaking"] = "unchanged"
     matches: list[Match] = []
@@ -154,6 +157,9 @@ def match(old: AppModel, new: AppModel, confirmed: dict[str, str] | None = None)
     result = []
     for ok, o in olds.items():
         if confirmed and ok in confirmed:
+            if not confirmed[ok]:
+                result.append(Match(old=ok, status="missing", score=0, changes=["confirmed by the operator"]))
+                continue
             n = news[confirmed[ok]]
             result.append(
                 Match(old=ok, new=n.key, status="healed", changes=["confirmed by the operator", *_changes(o, n)])
@@ -200,27 +206,22 @@ def compare(
     confirmed: dict[str, str] | None = None,
     policy: Policy | None = None,
 ) -> tuple[DriftReport, Contract]:
-    """The report, and the contract to use if the operator accepts it."""
+    """The report, and the contract to use if the operator accepts it. In `confirmed`, a control that the operator
+    says is gone has an empty new key."""
+    seen = [e for e in contract.model.elements().values() if e.visual_hash]
+    model = _carry_seen(contract.model, model) if seen else model
     matches, screens = match(contract.model, model, confirmed)
     proposed = _rebase(contract, model, matches, screens, discovery or contract.discovery)
-    changed = {
-        m.old
-        for m in matches
-        if m.status in {"healed", "review"}
-        and any(not c.startswith(("options", "columns", "container")) for c in m.changes)
-    }
+    changed = _rematched(matches)
     report = DriftReport(
         app=contract.app.name,
         from_version=contract.app.version,
         to_version=model.app.version,
-        checked_at=now(),
         program_changed=contract.app.sha256 != model.app.sha256,
         matches=matches,
         added=sorted(set(model.elements()) - {m.new for m in matches}),
         tools=_tool_changes(contract, proposed, changed),
-        approvals_withdrawn=[
-            a for a in (policy.approved if policy else []) if not (c := proposed.capability(a)) or c.anchor in changed
-        ],
+        approvals_withdrawn=withdrawn(policy or Policy(), matches, proposed),
     )
     known = {s.entry[-1].element for s in contract.model.screens if s.kind == "dialog"}
     back = {m.new: m.old for m in matches}
@@ -231,17 +232,62 @@ def compare(
         if back.get(x["element"]) in known
     ]
     report.notes += [n for n in model.notes if "incomplete" in n]
+    if seen:
+        report.notes.append(
+            f"{len(seen)} control(s) known only by sight were carried over without a check. Each is compared with its "
+            "picture before it is clicked."
+        )
+    for tool in policy.blocked if policy else []:
+        if not proposed.capability(tool):
+            report.notes.append(
+                f"You had blocked '{tool}', which is gone. A new tool that does the same is not blocked."
+            )
     if discovery and contract.discovery:
         before, after = _sdk_surface(contract.discovery), _sdk_surface(discovery)
         report.sdk_added, report.sdk_removed = sorted(after - before), sorted(before - after)
     review = any(m.status == "review" for m in matches)
-    if any(t.breaking for t in report.tools) or report.sdk_removed:
+    if any(t.breaking for t in report.tools):
         report.verdict = "breaking"
     elif review:
         report.verdict = "needs_review"
-    elif report.tools or report.added or any(m.status != "same" for m in matches) or report.sdk_added:
+    elif (
+        report.tools
+        or report.added
+        or any(m.status != "same" for m in matches)
+        or report.sdk_added
+        or report.sdk_removed
+    ):
         report.verdict = "compatible"
     return report, proposed
+
+
+def _carry_seen(old: AppModel, new: AppModel) -> AppModel:
+    """Plain exploration cannot see what a program draws itself, so keep what Claude mapped."""
+    new = new.model_copy(deep=True)
+    for s in old.screens:
+        seen = [e.model_copy(deep=True) for e in s.elements if e.visual_hash]
+        home = new.screen(s.id)
+        if home:
+            home.elements += seen
+        elif seen:
+            new.screens.append(s.model_copy(deep=True, update={"elements": seen}))
+    return new
+
+
+def _rematched(matches: list[Match]) -> set[str]:
+    """Controls that are now a different-looking control, not just the same one with other choices or columns."""
+    quiet = ("options", "columns", "container")
+    return {
+        m.old for m in matches if m.status in {"healed", "review"} and any(not c.startswith(quiet) for c in m.changes)
+    }
+
+
+def withdrawn(policy: Policy, matches: list[Match], contract: Contract) -> list[str]:
+    """Approval was given to a tool that used particular controls. If one of them was re-matched, ask again."""
+    changed = _rematched(matches)
+    return [
+        a for a in policy.approved if not (c := contract.capability(a)) or any(s.element in changed for s in c.steps)
+    ]
 
 
 def _sdk_surface(d: Discovery) -> set[str]:
@@ -256,7 +302,7 @@ def _rebase(
     contract: Contract, model: AppModel, matches: list[Match], screens: dict[str, str], discovery: Discovery | None
 ) -> Contract:
     olds = contract.model.elements()
-    alias = {m.new: m.old for m in matches if m.status in {"same", "healed"}}
+    alias = {m.new: m.old for m in matches if m.new}
     doubtful = {m.new for m in matches if m.status == "review"}
     fresh = model.model_copy(deep=True)
     reserved = {s.id for s in contract.model.screens}
@@ -271,7 +317,8 @@ def _rebase(
         final[key] = name
     for s in fresh.screens:
         s.id, s.parent = renamed[s.id], renamed.get(s.parent, s.parent)
-        params = {olds[alias[e.key]].param for e in s.elements if e.key in alias}
+        # An input name keeps its meaning for ever: never give a new field the name of one that is gone.
+        params = {e.param for e in olds.values() if e.screen == s.id}
         for step in s.entry:
             step.element = final.get(step.element, step.element)
         for e in s.elements:
@@ -280,18 +327,25 @@ def _rebase(
                 e.param = olds[known].param
             elif e.param in params:
                 e.param = next(f"{e.param}_{i}" for i in range(2, 999) if f"{e.param}_{i}" not in params)
+                params.add(e.param)
             e.key, e.screen = final[e.key], s.id
     out = build_contract(fresh, discovery)
     out.revision = contract.revision + 1
     before = {(c.kind, c.backend, c.anchor): c for c in contract.capabilities}
     names = {c.id for c in contract.capabilities}
-    pending = {final[k] for k in doubtful}
+    pending = {alias[k] for k in doubtful}
+    plain = {(c.kind, c.anchor): c for c in build_contract(contract.model.model_copy(deep=True)).capabilities}
     used: set[str] = set()
     for cap in out.capabilities:
         old = before.get((cap.kind, cap.backend, cap.anchor))
         if old:
             cap.id = old.id
             cap.enabled, cap.disabled_reason = old.enabled, old.disabled_reason
+            made = plain.get((cap.kind, cap.anchor))  # what the wording alone gave; anything else came from enrichment
+            if made and (old.title, old.description) != (made.title, made.description):
+                cap.title, cap.description = old.title, old.description
+            if made and old.risk != made.risk:
+                cap.risk = max(old.risk, cap.risk, key=SEVERITY.index)
         elif cap.id in names:
             cap.id = f"{cap.id}_v{out.revision}"  # never reuse a tool name for something else
         while cap.id in used:
@@ -299,7 +353,7 @@ def _rebase(
         used.add(cap.id)
         waiting = [s.element for s in cap.steps if s.element in pending]
         if waiting:
-            cap.enabled, cap.disabled_reason = False, f"waiting for review of {', '.join(waiting)}"
+            cap.enabled, cap.disabled_reason = False, f"settle {', '.join(waiting)} first"
     return out.seal()
 
 
@@ -307,17 +361,18 @@ def _tool_changes(old: Contract, new: Contract, moved: set[str]) -> list[ToolCha
     out = []
     for c in old.capabilities:
         n = new.capability(c.id)
-        if n is None or (c.enabled and not n.enabled):
-            out.append(
-                ToolChange(
-                    tool=c.id,
-                    change="removed",
-                    breaking=c.enabled,
-                    detail=n.disabled_reason if n else "its control is gone",
-                )
-            )
+        if n is None:
+            out.append(ToolChange(tool=c.id, change="removed", breaking=c.enabled, detail="its control is gone"))
             continue
-        a, b = set(c.input_schema.get("properties", {})), set(n.input_schema.get("properties", {}))
+        if c.enabled and not n.enabled:
+            out.append(ToolChange(tool=c.id, change="unsettled", detail=n.disabled_reason))
+        old_in, new_in = c.input_schema.get("properties", {}), n.input_schema.get("properties", {})
+        a, b = set(old_in), set(new_in)
+        narrower = sorted(p for p in a & b if _narrower(old_in[p], new_in[p]))
+        needed = set(n.input_schema.get("required", [])) - set(c.input_schema.get("required", []))
+        if narrower or needed:
+            detail = ", ".join([*narrower, *(f"{p} is now required" for p in sorted(needed))])
+            out.append(ToolChange(tool=c.id, change="inputs_changed", detail=detail, breaking=True))
         if a - b:
             out.append(ToolChange(tool=c.id, change="inputs_removed", detail=", ".join(sorted(a - b)), breaking=True))
         if b - a:
@@ -332,11 +387,14 @@ def _tool_changes(old: Contract, new: Contract, moved: set[str]) -> list[ToolCha
     return out
 
 
+def _narrower(old: dict, new: dict) -> bool:
+    """Would a value that used to be accepted now be refused?"""
+    if old.get("type") != new.get("type"):
+        return "type" in new
+    return "enum" in new and not set(old.get("enum", [None])) <= set(new["enum"])
+
+
 def carry_policy(policy: Policy, report: DriftReport, contract: Contract) -> Policy:
-    """Approval was given to a particular control. If that control was re-matched, ask again."""
-    keep = [
-        a
-        for a in policy.approved
-        if a not in report.approvals_withdrawn and (c := contract.capability(a)) and approval_needed(c)
-    ]
+    gone = withdrawn(policy, report.matches, contract)
+    keep = [a for a in policy.approved if a not in gone and approval_needed(contract.capability(a))]
     return policy.model_copy(update={"approved": keep})

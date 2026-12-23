@@ -1,10 +1,12 @@
 import json
+from datetime import datetime
 
 import pytest
 
-from irontranslator.drivers.fake import FakeDriver, edit
+from irontranslator.drivers.fake import FakeDriver, button, edit
+from irontranslator.errors import IronError
 from irontranslator.models import Policy, save
-from irontranslator.runtime.engine import Engine
+from irontranslator.runtime.engine import Engine, _native
 
 
 def engine(contract, app, **policy):
@@ -105,7 +107,7 @@ def test_password_fields_never_become_inputs(app):
 
 def test_a_new_program_version_refuses_writes_but_allows_reads(contract, app, monkeypatch):
     e = engine(contract, app, mode="read_write")
-    monkeypatch.setattr(e, "version_note", lambda: "The application is now version 2.")
+    monkeypatch.setattr(e, "version_note", lambda exe: "The application is now version 2.")
     assert e.call("entry_save", {"client_id": "A", "dry_run": False})["error"] == "VERSION_CHANGED"
     assert e.call("read_entry")["warning"].startswith("The application is now")
 
@@ -137,3 +139,61 @@ def test_a_missing_or_damaged_policy_stops_everything(contract, app, tmp_path, d
     damage(path)
     result = e.call("fill_entry", {"client_id": "A", "dry_run": False})
     assert not result["success"] and "txtClientId" not in app.values, result
+
+
+SAVE = {"client_id": "A", "dry_run": False}
+
+
+def test_a_slow_refusal_is_still_reported(contract, app):
+    """The program answers only once it has finished working, however long that takes."""
+    message = app.message
+    app.message = lambda *a: setattr(app, "finish", lambda: bool(message(*a)) or setattr(app, "finish", bool) or True)
+    result = engine(contract, app, mode="read_write").call("entry_save", {**SAVE, "client_id": "MUCH-TOO-LONG"})
+    assert result["messages"][0]["text"] == "Client ID must be 1 to 8 characters."
+
+
+def test_an_unfinished_save_is_neither_a_success_nor_a_plain_failure(contract, app):
+    app.finish = lambda: False
+    result = engine(contract, app, mode="read_write").call("entry_save", SAVE)
+    assert result["error"] == "OUTCOME_UNKNOWN" and "Do not repeat" in result["remediation"]
+    assert app.pressed.count("Save") == 1
+
+
+@pytest.mark.parametrize("choices", [["Send"], ["Yes", "No"], []])
+def test_only_an_acknowledgement_is_pressed_for_the_caller(contract, app, choices):
+    app.message = lambda *_: app.open("Next", [button(c, c, lambda: None) for c in choices])
+    result = engine(contract, app, mode="read_write").call("entry_save", {**SAVE, "client_id": "MUCH-TOO-LONG"})
+    assert "left_open" in result["messages"][0] and app.pressed[-1] == "Save" and len(app.dialogs) == 1
+
+
+def test_a_question_is_not_answered_by_closing_the_window_beneath_it(contract, app):
+    def preferences():
+        ok = button("OK", "btnOk", lambda: app.open("Sure?", [button(b, b, lambda: None) for b in ("Yes", "No")]))
+        app.open("Preferences", [edit("Company:", "txtCompany"), ok])
+
+    app.menus["File"]["Preferences..."] = preferences
+    result = engine(contract, app, mode="read_write").call("preferences_ok", {"company": "X", "dry_run": False})
+    assert result["messages"][0]["title"] == "Sure?" and [t for _, t, _ in app.dialogs] == ["Preferences", "Sure?"]
+
+
+def test_numbers_match_whatever_their_type(contract, app):
+    driver = FakeDriver(app)
+    driver.get_value = lambda n: 5.0
+    field = contract.capability("fill_entry").input_schema["properties"]["name"]
+    field["type"] = "number"
+    e = Engine(contract, Policy(mode="read_write"), connect=lambda *_: driver, settle=0.2)
+    assert e.call("fill_entry", {"name": 5, "dry_run": False})["success"]
+
+
+def test_dates_never_reach_com_as_text():
+    assert _native("2026-03-04", {"format": "date-time"}) == datetime(2026, 3, 4)
+    assert _native("2026-03-04", {}) == "2026-03-04"
+    with pytest.raises(IronError, match="2026-01-31"):
+        _native("03/04/2026", {"format": "date-time"})
+
+
+def test_status_explains_a_damaged_policy(contract, app, tmp_path):
+    path = tmp_path / "policy.json"
+    path.write_text('{"mode": "readwrite"}')
+    status = Engine(contract, path, connect=lambda *_: FakeDriver(app), settle=0.2).status()
+    assert status["error"] == "BAD_FILE" and "mode" in status["message"]

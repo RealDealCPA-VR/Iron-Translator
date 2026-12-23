@@ -12,9 +12,9 @@ from pydantic import BaseModel
 
 from ..errors import IronError
 from ..models import Contract, Risk
+from ..safety import SEVERITY
 
 MODEL = "claude-opus-5-6"
-_ORDER = [Risk.READ, Risk.NAVIGATE, Risk.WRITE, Risk.UNKNOWN, Risk.SESSION, Risk.EXTERNAL, Risk.DESTRUCTIVE]
 
 SYSTEM = """You document tools that operate a legacy desktop application through its screens. For each tool, write a \
 short title and a description of one or two sentences that tells an AI agent what the tool does in the business and \
@@ -79,7 +79,7 @@ def apply(contract: Contract, reply: Reply) -> list[str]:
         cap = contract.capability(text.id)
         if cap is None:
             continue
-        if cap.kind not in {"read", "table"} and _ORDER.index(text.risk) > _ORDER.index(cap.risk):
+        if cap.kind not in {"read", "table"} and SEVERITY.index(text.risk) > SEVERITY.index(cap.risk):
             cap.risk = text.risk
             raised.append(cap.id)
         cap.title, cap.description = text.title[:120], text.description[:600]
