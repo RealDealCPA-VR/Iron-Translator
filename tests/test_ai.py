@@ -4,6 +4,7 @@ import json
 
 import httpx2
 import pytest
+from PIL import Image, ImageDraw
 
 anthropic = pytest.importorskip("anthropic")
 
@@ -18,7 +19,6 @@ from irontranslator.runtime.engine import Engine  # noqa: E402
 
 
 def picture(shift=0, tab=False):
-    from PIL import Image, ImageDraw
 
     image = Image.new("RGB", (640, 420), "white")
     draw = ImageDraw.Draw(image)
@@ -84,7 +84,7 @@ def test_vision_loop(app):
     assert all(not toolset["configs"][m]["enabled"] for m in ("left_click", "type", "key"))
     assert sent[1]["messages"][-1]["content"][0]["content"][-1]["type"] == "image"
     element = model.elements()["main/vision:post_batch"]
-    assert element.visual_hash and "main/vision:off_screen" not in model.elements()
+    assert element.looks and "main/vision:off_screen" not in model.elements()
     assert any("Ledger grid" in n for n in model.notes)
 
     contract = build_contract(model)
@@ -144,7 +144,6 @@ def test_a_click_becomes_a_step_that_can_be_repeated(app):
 
 
 def test_a_picture_tells_one_word_from_another_but_ignores_shading():
-    from PIL import Image, ImageDraw
 
     def drawn(word, face=225):
         image = Image.new("RGB", (80, 26), (face,) * 3)
@@ -182,3 +181,52 @@ def test_enrichment_can_raise_risk_but_not_lower_it(contract):
     assert raised == ["entry_save"]
     assert contract.capability("clients_delete_client").risk is Risk.DESTRUCTIVE
     assert contract.capability("made_up") is None
+
+
+TABS = ("Clients", "Payroll")
+
+
+def drawn(tab):
+    """Two self-drawn tabs, the open one underlined, above a button that says something else on each."""
+    image = Image.new("RGB", (600, 400), "white")
+    pen = ImageDraw.Draw(image)
+    for i, text in enumerate(TABS):
+        pen.text((20 + 100 * i, 14), text, "black")
+    pen.rectangle((14 + 100 * tab, 32, 70 + 100 * tab, 34), "black")
+    pen.text((20, 104), ["Next", "Submit"][tab], "black")
+    return image
+
+
+def test_a_tab_is_known_open_and_closed_but_a_button_only_as_it_was(app):
+    from conftest import explore
+
+    view = {"tab": 0}
+    driver = FakeDriver(app)
+    driver.capture = lambda w: drawn(view["tab"])
+
+    def click(window, fx, fy):
+        app.pressed.append(f"{fx:.2f},{fy:.2f}")
+        view["tab"] = int(fx > 0.15) if fy < 0.1 else 1
+
+    driver.click_at = click
+    tabs = [{"label": t, "kind": "tab", "box": [10 + 100 * i, 10, 80 + 100 * i, 36]} for i, t in enumerate(TABS)]
+    client = scripted(
+        [],
+        use("screenshot"),
+        use("record_controls", controls=[*tabs, button("Next", 10, 100, 80, 120)]),
+        use("left_click", coordinate=[140, 20]),
+        use("screenshot"),
+        use("record_controls", controls=[*tabs, button("Submit", 10, 100, 80, 120)]),
+        say("Two tabs."),
+    )
+    model = explore(app)
+    explore_with_claude(driver, model, lambda what: True, client=client)
+    contract = build_contract(model)
+    tools = {c.title: c.id for c in contract.capabilities if c.backend == "vision"}
+    e = Engine(contract, Policy(mode="read_write", approved=[*tools.values()]), connect=lambda *_: driver, settle=0.1)
+    call = lambda label: e.call(next(v for k, v in tools.items() if label in k), {"dry_run": False})  # noqa: E731
+    view["tab"] = 0
+    assert [call("Submit")["success"] for _ in range(2)] == [True, True]
+    before = list(app.pressed)
+    assert call("Next")["error"] == "ELEMENT_NOT_FOUND" and app.pressed == before  # Submit is there now
+    assert call("Clients")["success"] and call("Next")["success"]

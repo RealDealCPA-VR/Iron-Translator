@@ -265,11 +265,6 @@
           "title": "Automation Id",
           "type": "string"
         },
-        "class_name": {
-          "default": "",
-          "title": "Class Name",
-          "type": "string"
-        },
         "container": {
           "default": [],
           "items": {
@@ -336,11 +331,14 @@
           "title": "Rect",
           "type": "array"
         },
-        "visual_hash": {
-          "default": "",
-          "description": "How a control known only by sight looks",
-          "title": "Visual Hash",
-          "type": "string"
+        "looks": {
+          "default": [],
+          "description": "Pictures of a control known only by sight",
+          "items": {
+            "type": "string"
+          },
+          "title": "Looks",
+          "type": "array"
         }
       },
       "required": [

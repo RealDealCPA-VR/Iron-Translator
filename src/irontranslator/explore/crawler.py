@@ -119,7 +119,6 @@ class Explorer:
                 label=f.label,
                 param=param,
                 automation_id=n.automation_id,
-                class_name=n.class_name,
                 container=f.container,
                 index=f.index,
                 siblings=f.siblings,
@@ -239,8 +238,12 @@ class Explorer:
             nonlocal recent
             if not self._spend():
                 return
-            items = self.driver.menu(window, path)
-            for i, item in enumerate(items):
+            try:
+                items = self.driver.menu(window, path)
+            except IronError as e:  # one odd menu must not cost the whole map
+                self.model.notes.append(f"The menu '{' > '.join(path)}' could not be read: {e.name}.")
+                return
+            for item in items:
                 label = clean(item.name)
                 if not label:
                     continue
@@ -265,7 +268,6 @@ class Explorer:
                         label=label,
                         automation_id=item.automation_id,
                         container=path,
-                        index=i,
                         patterns=sorted(item.patterns),
                         risk=classify(label),
                     )
@@ -296,9 +298,9 @@ class Explorer:
     def _open(self, screen: Screen, opener: Element) -> None:
         from ..runtime.navigate import Navigator  # the runtime's own steps, so the map replays exactly
 
-        nav = Navigator(self.driver, self.model, settle=self.settle)
         step = Step(op="open_dialog", element=opener.key)
         try:
+            nav = Navigator(self.driver, self.model, settle=self.settle)
             nav.go(screen.entry)
             window = nav.open_dialog(opener)
         except IronError as e:
@@ -317,7 +319,7 @@ class Explorer:
         self._note_gaps(tree)
         self._record(dialog, flatten(tree))
         # OK means whatever the command that opened the dialog means, or its title if that says worse.
-        said = classify(window.name)
+        said = classify(_own_words(window.name, opener.label))
         worst = max(opener.risk, said if said is not Risk.UNKNOWN else Risk.READ, key=SEVERITY.index)
         for e in dialog.elements:
             if e.role in COMMAND_ROLES and slug(e.label) not in DISMISS:
@@ -332,6 +334,12 @@ def _key(screen_id: str, flat: Flat) -> str:
     n = flat.node
     stem = slug("" if n.automation_id.isdigit() else n.automation_id) or slug(flat.label) or str(flat.index)
     return f"{screen_id}/{n.role.lower()}:{stem}"
+
+
+def _own_words(title: str, label: str) -> str:
+    """The part of a dialog's title that repeats the command. The rest can be a client: "Preferences - Transfer Co"."""
+    parts = re.split(r"\s[-\u2013\u2014]\s|:\s|\s(?:for|of)\s", title)
+    return next((p for p in parts if label.lower() in p.lower()), title)
 
 
 def _strip_prefix(automation_id: str) -> str:

@@ -37,7 +37,7 @@ This is the bundled demo, a small bookkeeping program with no API. The whole run
   tab     Entry: 7 control(s)
   dialog  Preferences: 4 control(s)
   dialog  Trial Balance: 2 control(s)
-  dialog  About Legacy Ledger: 1 control(s)
+  dialog  About: 1 control(s)
   Left alone: Exit, Transmit to Bank, Delete Client
 3/4 Building
 11 tool(s).
@@ -223,6 +223,8 @@ Opus 5.6 requires 30-day data retention. If Claude declines a request, the API r
 - **ODBC drivers and data files are reported, not used.** No tools are generated for them yet.
 - **In-process COM classes must match Python's bitness.** Use 32-bit Python for a 32-bit SDK.
 - **The risk rules know English.** Labels in other languages count as unknown and need approval.
+- **Captions that change are new captions.** A button that says "Delete (3)" today and "Delete (4)" tomorrow is refused,
+  because the wording is how the tool knows what it presses.
 - **One tool covers one screen.** Longer processes are left to the agent.
 
 ## Development

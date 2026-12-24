@@ -2,11 +2,12 @@ import pytest
 from conftest import explore, ledger
 
 from irontranslator.drivers.base import Node
-from irontranslator.drivers.fake import button, edit
+from irontranslator.drivers.fake import FakeDriver, button, edit
 from irontranslator.errors import IronError
+from irontranslator.explore.crawler import Explorer
 from irontranslator.identify import flatten, resolve, slug
 from irontranslator.mapping.build import build_contract
-from irontranslator.models import Element
+from irontranslator.models import AppIdentity, Element
 
 
 def test_maps_tabs_menus_and_dialogs(app):
@@ -173,3 +174,39 @@ def test_a_button_whose_wording_changed_is_not_the_same_button():
     root = Node("Window", children=[Node("Button", "Void Client", "btnSave")])
     with pytest.raises(IronError):
         resolve(Element(key="k", screen="main", role="Button", name="Save", automation_id="btnSave"), root)
+
+
+def test_a_submenu_may_share_its_name_with_a_command(app):
+    app.menus = {"Print": {"Summary": lambda: None}, "Print...": lambda: None, "Recent...": {"Undo": lambda: None}}
+    keys = explore(app).elements().keys()
+    assert {"main/menuitem:print.summary", "main/menuitem:recent.undo"} <= keys
+
+
+def test_two_alike_windows_do_not_lose_the_map(app):
+    class Two(FakeDriver):
+        def windows(self):
+            first, *rest = super().windows()
+            return [first, Node("Window", "Other", "main", enabled=first.enabled, handle=1, rect=first.rect), *rest]
+
+    model = Explorer(Two(app), AppIdentity(name="Ledger", exe="ledger.exe"), settle=0.2).run()
+    assert {"main", "clients", "entry"} <= {s.id for s in model.screens}
+    assert any(s["reason"] == "ELEMENT_AMBIGUOUS" for s in model.skipped)
+
+
+@pytest.mark.parametrize(
+    ("title", "risk"),
+    [
+        ("Preferences - Transfer Co", "write"),  # a client's name says nothing about what OK does
+        ("Preferences for Transfer Co", "write"),
+        ("Preferences Transmit", "external"),
+        ("Transmit Batch", "external"),
+    ],
+)
+def test_only_a_dialogs_own_title_counts_as_a_risk(app, title, risk):
+    app.menus["File"]["Preferences..."] = lambda: app.open(title, [edit("Company:", "c"), button("OK", "ok", print)])
+    assert explore(app).elements()["preferences/button:ok"].risk == risk
+
+
+def test_a_tab_may_count_what_is_on_it():
+    tab = Element(key="k", screen="main", role="TabItem", name="Clients (3)", label="Clients (3)", automation_id="tabC")
+    assert resolve(tab, Node("Window", children=[Node("TabItem", "Clients (4)", "tabC")])).name == "Clients (4)"

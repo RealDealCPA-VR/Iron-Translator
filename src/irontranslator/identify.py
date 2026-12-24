@@ -120,7 +120,7 @@ def resolve(element: Element, root: Node) -> Node:
     same_role = [f for f in flatten(root) if f.node.role == element.role]
     if element.automation_id:
         found = [f for f in same_role if f.node.automation_id == element.automation_id]
-        if element.role in COMMAND_ROLES | {"TabItem"} or (element.automation_id.isdigit() and element.name):
+        if element.role in COMMAND_ROLES or (element.automation_id.isdigit() and element.name):
             # One button can say Save now and Void later, and Win32 control numbers get reused between releases.
             found = [f for f in found if clean(f.node.name) == clean(element.name)]
         if len(found) > 1:

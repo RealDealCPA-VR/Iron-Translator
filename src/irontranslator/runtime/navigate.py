@@ -8,7 +8,7 @@ from ..drivers.base import Driver, Node, poll
 from ..errors import IronError
 from ..identify import flatten, resolve
 from ..models import AppModel, Element, Step
-from ..pixels import crop, picture, same_picture
+from ..pixels import seen_before
 from ..safety import SIGN_IN, clean
 
 
@@ -49,7 +49,7 @@ class Navigator:
 
     def _fits(self, window: Node) -> bool:
         """Does this window have the controls that were mapped on the main one?"""
-        mapped = [e for e in self.model.screens[0].elements if not e.visual_hash] if self.model.screens else []
+        mapped = [e for e in self.model.screens[0].elements if not e.looks] if self.model.screens else []
         wanted = {(e.role, e.automation_id or e.name) for e in mapped if e.role != "MenuItem"}
         if wanted:
             here = {(f.node.role, f.node.automation_id or f.node.name) for f in flatten(self.driver.tree(window))}
@@ -57,11 +57,6 @@ class Navigator:
             wanted = {e.container[0] if e.container else e.label for e in mapped}
             here = {clean(n.name) for n in self.driver.menu(window, [])}
         return len(wanted & here) * 2 > len(wanted)
-
-    def element(self, key: str) -> Element:
-        if key not in self.elements:
-            raise IronError("ELEMENT_NOT_FOUND", f"'{key}' is not in the contract.")
-        return self.elements[key]
 
     def find_all(self, elements: list[Element]) -> list[Node]:
         """The live controls, in the same order. A screen can take a moment to fill in, so look again before
@@ -81,7 +76,7 @@ class Navigator:
 
     def look(self, element: Element) -> None:
         """A control known only by sight must still look the same, in the same place, before it is clicked."""
-        if not same_picture(picture(crop(self.driver.capture(self.window), element.rect)), element.visual_hash):
+        if not seen_before(self.driver.capture(self.window), element.rect, element.looks):
             raise IronError(
                 "ELEMENT_NOT_FOUND", f"'{element.label}' does not look the way it did.", element=element.key
             )
@@ -90,7 +85,7 @@ class Navigator:
         """`focus`: also give each tab the focus, as a click would. A write needs this: some programs go back to the
         tab that had the focus last whenever their window comes to the front."""
         for step in steps:
-            element = self.element(step.element)
+            element = self.elements[step.element]
             if step.op == "select_tab":
                 tab = self.find(element)
                 self.driver.select(tab)
@@ -106,7 +101,7 @@ class Navigator:
                 raise IronError("UNSUPPORTED", f"'{step.op}' is not a navigation step.")
 
     def press(self, element: Element) -> None:
-        if element.visual_hash:
+        if element.looks:
             self.look(element)
             x, y, w, h = element.rect
             self.driver.click_at(self.window, x + w / 2, y + h / 2)

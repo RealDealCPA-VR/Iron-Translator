@@ -1,10 +1,14 @@
 """Programs and COM classes that ship with Windows."""
 
+import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from live import only_windows, running
 
+from irontranslator.errors import IronError
 from irontranslator.models import AppModel, Policy
 from irontranslator.runtime.engine import Engine
 
@@ -75,3 +79,14 @@ def test_an_sdk_library_in_the_install_folder(tmp_path):
         ("Vendor.Sdk.Clients", "Count", "get", ()),
     }
     assert found["data_file"].evidence.startswith("1 file(s)")
+
+
+def test_a_program_that_closes_while_being_looked_for(monkeypatch):
+    from irontranslator.drivers.uia import UiaDriver
+
+    gone = subprocess.Popen([sys.executable, "-c", ""])
+    gone.wait()
+    listed = SimpleNamespace(info={"pid": gone.pid, "exe": sys.executable, "name": "python.exe"})
+    monkeypatch.setattr("psutil.process_iter", lambda *_: [listed])
+    with pytest.raises(IronError, match="is not running"):
+        UiaDriver.attach(sys.executable)

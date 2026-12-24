@@ -255,7 +255,7 @@ class Engine:
         for s in cap.steps:
             if s.op == "invoke":
                 element = self._elements[s.element]
-                if element.visual_hash:
+                if element.looks:
                     nav.look(element)
                 elif element.role != "MenuItem":
                     nav.find(element)
@@ -268,7 +268,12 @@ class Engine:
         def check(param: str, node: Node, value: Any) -> Any:
             actual = driver.get_value(node)
             if actual != value and str(actual).strip() != str(value).strip():
-                raise IronError("READBACK_MISMATCH", f"'{param}' does not hold the value that was typed.", field=param)
+                raise IronError(
+                    "READBACK_MISMATCH",
+                    f"'{param}' does not hold the value that was typed.",
+                    field=param,
+                    now=actual,
+                )
             return actual
 
         known = {w.handle for w in driver.windows()}
@@ -279,7 +284,7 @@ class Engine:
             written[param] = {"from": before, "to": check(param, node, value)}
         out: dict[str, Any] = {"dry_run": False, "written": written}
         press = next((self._elements[s.element] for s in cap.steps if s.op == "invoke"), None)
-        if press and press.role == "Button" and not press.visual_hash:
+        if press and press.role == "Button" and not press.looks:
             driver.focus(nav.find(press))
         # The program may correct, refuse or clear a field when the focus leaves it. Look again before pressing.
         if not driver.wait_idle(nav.window, self.patience):

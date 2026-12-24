@@ -301,7 +301,7 @@ def drift(
 def accept(work: Work) -> None:
     """Adopt the result of the last `iron drift`. The previous contract is kept in history."""
     from .adapter.generate import generate
-    from .drift.compare import DriftReport, carry_policy
+    from .drift.compare import DriftReport, carry_policy, withdrawn
 
     pending = work / "proposed.json"
     if not pending.exists():
@@ -321,19 +321,18 @@ def accept(work: Work) -> None:
         if now := current.capability(tool.id):  # `iron verify` may have switched it off since the comparison
             tool.enabled, tool.disabled_reason = now.enabled, now.disabled_reason
     policy_file = work / "adapter" / "policy.json"
-    withdrawn_now: set[str] = set()
+    ended: list[str] = []
     if policy_file.exists():
         shutil.copyfile(policy_file, work / "history" / f"policy.r{contract.revision - 1}.json")
         before = load(Policy, policy_file)
-        after = carry_policy(before, report, contract)
-        withdrawn_now = set(before.approved) - set(after.approved)
-        save(after, policy_file)
+        ended = withdrawn(before, report.matches, contract)
+        save(carry_policy(before, report, contract), policy_file)
     save(contract.model, work / "model.json")
     _store(work, contract)
     generate(contract, work / "adapter")
     pending.unlink()
     _say(f"Contract r{contract.revision} is in use. Run `iron verify {work}` next, and restart any MCP client.")
-    for tool in withdrawn_now:
+    for tool in ended:
         _say(f"  Approval withdrawn, its control changed: {tool}")
 
 

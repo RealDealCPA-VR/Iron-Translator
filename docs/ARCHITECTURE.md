@@ -78,6 +78,10 @@ re-matched in an update, the approval ends.
 **Titles stay out of the map.** A window's title often names the open client, so screens take the name of the program or
 of the command that opened them. Recently opened files are left out of menus, and reports hold error codes, not messages.
 
+**A picture must match at full size.** Self-drawn buttons are known only by sight, and "Post 1" and "Post 2" differ in a
+dozen pixels. A tab gets a second picture, open and closed, but only when Claude names the same tab again. The picture
+after a click is never kept by itself: "Submit" may now be where "Next" was.
+
 **The policy file is read on every call.** Caching by timestamp missed a change saved within the same clock tick, so a
 revoked approval could linger.
 
@@ -100,7 +104,8 @@ meaningful.
 | dry_run | The plan is made and no field changes |
 | round_trip | Only with `--allow-writes`: each field is written, read back and restored. Save is never pressed |
 
-A tool that fails is switched off in the contract. It comes back when it passes the check that it failed.
+A tool that fails is switched off in the contract. It comes back when it passes the check that it failed. A
+missing control switches off the tools that use it, not the whole screen.
 
 ## Extending
 

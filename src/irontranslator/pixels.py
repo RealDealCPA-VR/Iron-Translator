@@ -24,6 +24,12 @@ def same_picture(a: str, b: str) -> bool:
     return (x ^ y).bit_count() <= 0.02 * (x | y).bit_count()
 
 
+def seen_before(image: Any, rect: list[float], looks: list[str]) -> bool:
+    """Does this part of the window match any of the pictures?"""
+    now = picture(crop(image, rect))
+    return any(same_picture(now, x) for x in looks)
+
+
 def crop(image: Any, rect: list[float]) -> Any:
     w, h = image.size
     x, y, cw, ch = rect

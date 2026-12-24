@@ -139,7 +139,7 @@ def _screen_capabilities(model: AppModel, screen: Screen) -> list[Capability]:
         if not words or (screen.kind == "dialog" and words in DISMISS):
             continue
         acts_on_form = e.risk in {Risk.WRITE, Risk.EXTERNAL, Risk.UNKNOWN} or words in _CONFIRM
-        if e.role == "Button" and not e.visual_hash and writable and acts_on_form:
+        if e.role == "Button" and not e.looks and writable and acts_on_form:
             caps.append(
                 Capability(
                     id=f"{name}_{words}",
@@ -159,7 +159,7 @@ def _screen_capabilities(model: AppModel, screen: Screen) -> list[Capability]:
             )
             continue
         path = [*e.container, e.label] if e.role == "MenuItem" else [screen.title, e.label]
-        if e.visual_hash and screen.kind == "dialog":
+        if e.looks and screen.kind == "dialog":
             continue
         views = [s.element.split(":")[-1] for s in screen.entry if s.op == "invoke"]
         note = f" It first clicks {' and '.join(views)}." if views else ""
@@ -169,7 +169,7 @@ def _screen_capabilities(model: AppModel, screen: Screen) -> list[Capability]:
                 id="_".join(slug(p) for p in path),
                 title=" > ".join(path),
                 kind="command",
-                backend="vision" if e.visual_hash else "ui",
+                backend="vision" if e.looks else "ui",
                 risk=e.risk,
                 screen=screen.id,
                 anchor=e.key,

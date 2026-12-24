@@ -8,10 +8,11 @@ from typing import Any, Literal
 import jsonschema
 from pydantic import Field
 
-from ..drivers.base import Driver
+from ..drivers.base import Driver, Node
 from ..errors import IronError
+from ..identify import resolve
 from ..mapping.build import approval_needed, is_read
-from ..models import Capability, Contract, Model, Policy, Step, now
+from ..models import Capability, Contract, Element, Model, Policy, Screen, now
 from ..runtime.engine import Engine
 from ..runtime.navigate import Navigator
 
@@ -25,6 +26,7 @@ class Check(Model):
     target: str
     status: Literal["pass", "fail", "skip"] = "skip"
     detail: str = ""
+    missing: list[str] = Field(default=[], description="Controls that were not found on a screen that was reached")
 
 
 class Report(Model):
@@ -80,6 +82,7 @@ def verify(
             check.status, check.detail = ("skip", detail[5:]) if detail.startswith("skip:") else ("pass", detail)
         except IronError as e:
             check.status, check.detail = "fail", _why(e.name, e.context)
+            check.missing = e.context.get("missing", [])
         except AssertionError as e:
             check.status, check.detail = "fail", str(e)
         except jsonschema.ValidationError as e:
@@ -152,26 +155,39 @@ def _check_gate(contract: Contract, cap: Capability) -> str:
     return f"refused with {expected}"
 
 
-def _check_locate(contract: Contract, driver: Driver, screen: Any, settle: float) -> str:
+def _check_locate(contract: Contract, driver: Driver, screen: Screen, settle: float) -> str:
     if any(s.op == "invoke" for s in screen.entry):
         return "skip:reached by clicking a control known only by sight"
     nav = Navigator(driver, contract.model, settle)
     try:
         nav.go(screen.entry)
-        found = len(nav.find_all([e for e in screen.elements if e.role != "MenuItem" and not e.visual_hash]))
-        for path in {tuple(e.container) for e in screen.elements if e.role == "MenuItem"}:
-            names = {n.name for n in driver.menu(nav.stack[0], list(path))}
-            gone = [
-                e.label
-                for e in screen.elements
-                if e.role == "MenuItem" and tuple(e.container) == path and e.name not in names
-            ]
-            assert not gone, f"Menu items not found: {gone}"
-            found += sum(tuple(e.container) == path for e in screen.elements if e.role == "MenuItem")
+        mapped = [e for e in screen.elements if e.role != "MenuItem" and not e.looks]
+        missing = []
+        try:
+            nav.find_all(mapped)
+        except IronError:
+            root = driver.tree(nav.window)
+            missing = [e.key for e in mapped if not _is_there(e, root)]
+        items = [e for e in screen.elements if e.role == "MenuItem"]
+        for path in {tuple(e.container) for e in items}:
+            try:
+                names = {n.name for n in driver.menu(nav.stack[0], list(path))}
+            except IronError:
+                names = set()
+            missing += [e.key for e in items if tuple(e.container) == path and e.name not in names]
         driver.close_menus(nav.stack[0])
     finally:
         nav.leave()
-    return f"{found} control(s) found"
+    if missing:
+        raise IronError("ELEMENT_NOT_FOUND", "", element=", ".join(missing), missing=missing)
+    return f"{len(mapped) + len(items)} control(s) found"
+
+
+def _is_there(element: Element, root: Node) -> bool:
+    try:
+        return bool(resolve(element, root))
+    except IronError:
+        return False
 
 
 def _check_read(engine: Engine, cap: Capability) -> str:
@@ -249,18 +265,19 @@ def quarantine(contract: Contract, report: Report) -> list[str]:
         if c.status != "fail":
             continue
         for cap in contract.capabilities:
-            if cap.id == c.target or (c.kind == "locate" and cap.screen == c.target and _uses(cap.steps)):
+            if cap.id == c.target or (c.kind == "locate" and cap.screen == c.target and _affected(cap, c)):
                 failed.setdefault(cap.id, f"{c.kind}: {c.detail}")
-    passed = {(c.kind, c.target) for c in report.checks if c.status == "pass"}
+    ran = {(c.kind, c.target) for c in report.checks if c.status != "skip"}
     for cap in contract.capabilities:
         if cap.id in failed:
             cap.enabled, cap.disabled_reason = False, _REASON + failed[cap.id]
         elif cap.disabled_reason.startswith(_REASON):
             kind = cap.disabled_reason.removeprefix(_REASON).partition(":")[0]  # only the same check can clear it
-            if {(kind, cap.id), (kind, cap.screen)} & passed:
+            if {(kind, cap.id), (kind, cap.screen)} & ran:
                 cap.enabled, cap.disabled_reason = True, ""
     return sorted(failed)
 
 
-def _uses(steps: list[Step]) -> bool:
-    return any(s.element for s in steps)
+def _affected(cap: Capability, locate: Check) -> bool:
+    """One missing button must not switch off the list beside it. A screen that was not reached takes all its tools."""
+    return not locate.missing or any(s.element in locate.missing for s in cap.steps)

@@ -1,3 +1,7 @@
+import subprocess
+import sys
+from pathlib import Path
+
 from irontranslator.adapter.generate import generate
 from irontranslator.drivers.fake import FakeDriver
 from irontranslator.errors import IronError
@@ -90,3 +94,27 @@ def test_a_command_comes_back_when_its_screen_does(contract, app):
 def test_blocked_tools_are_left_alone(contract, app):
     report = run(contract, app, allow_writes=True, blocked=["fill_entry", "read_preferences"])
     assert report.ok and not {"fill_entry", "read_preferences"} & {c.target for c in report.checks if c.kind != "gate"}
+
+
+def test_the_generated_checks_stay_in_their_folder(contract, tmp_path):
+    """Without a pytest.ini of its own, pytest starts at a folder far above the adapter and walks through everything
+    on the way. That took minutes."""
+    (tmp_path / "conftest.py").write_text("raise RuntimeError('pytest looked outside the adapter')")
+    command = [sys.executable, "-m", "pytest", "-q", str(generate(contract, tmp_path / "adapter"))]
+    done = subprocess.run(command, cwd=Path(__file__).parent, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_a_button_with_new_wording_takes_only_its_own_tool(contract, app):
+    build = app.build
+
+    def renamed(a):
+        nodes = build(a)
+        for n in (n for top in nodes for n in top.walk()):
+            n.name = {"Delete Client": "Delete Client (3)"}.get(n.name, n.name)
+        return nodes
+
+    app.build = renamed
+    assert quarantine(contract, run(contract, app)) == ["clients_delete_client"]
+    app.build = build
+    assert quarantine(contract, run(contract, app)) == []

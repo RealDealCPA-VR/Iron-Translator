@@ -3,7 +3,7 @@ from conftest import explore, ledger
 
 from irontranslator.drift.compare import carry_policy, compare, similarity
 from irontranslator.drivers.base import Node
-from irontranslator.drivers.fake import FakeDriver, button, edit
+from irontranslator.drivers.fake import FakeApp, FakeDriver, button, edit
 from irontranslator.mapping.build import build_contract
 from irontranslator.models import Policy, Risk
 from irontranslator.runtime.engine import Engine
@@ -272,3 +272,39 @@ def test_two_fields_never_share_one_input():
     tool = compare(contract, explore(after, "2.0"))[1].capability("payer_save")
     params = [s.param for s in tool.steps if s.op == "set"]
     assert sorted(params) == ["name", "name_2"] and set(params) < set(tool.input_schema["properties"])
+
+
+def test_a_new_menu_item_leaves_the_others_alone():
+    def program(*new):
+        app = ledger()
+        app.menus = {"File": {**{n: lambda: None for n in new}, "Refresh List": lambda: None, "Exit": lambda: None}}
+        return app
+
+    policy = Policy(approved=["file_exit"])
+    report, _ = compare(build_contract(explore(program())), explore(program("Import"), "2.0"), policy=policy)
+    assert report.verdict == "compatible" and report.approvals_withdrawn == []
+    report, _ = compare(build_contract(explore(program())), explore(program("1 C:\\smith.tax")))
+    assert report.verdict == "unchanged"
+
+
+def form(*labels):
+    """Fields with neither a name nor an id, known by the text beside them."""
+
+    def build(app):
+        rows = [
+            [Node("Text", t, rect=(10, 40 * i, 80, 20)), Node("Edit", patterns={"value"}, rect=(100, 40 * i, 100, 20))]
+            for i, t in enumerate(labels, 1)
+        ]
+        return [*sum(rows, []), button("Save", "", lambda: None)]
+
+    return FakeApp("Form", build, {})
+
+
+def test_a_new_field_leaves_labelled_ones_alone():
+    old = build_contract(explore(form("Client", "City", "Zip")))
+    report, _ = compare(old, explore(form("Client", "Address", "City", "Zip"), "2.0"))
+    assert report.verdict == "compatible"
+    # but where two fields share a label, only their place tells them apart
+    old = build_contract(explore(form("Amount", "Amount")))
+    report, _ = compare(old, explore(form("Amount", "Amount", "Amount"), "2.0"))
+    assert report.verdict == "needs_review"

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from ..errors import IronError
-from ..safety import clean
+from ..safety import clean, opens_dialog
 
 
 def poll(check: Callable[[], Any], timeout: float) -> Any:
@@ -48,7 +48,10 @@ class Node:
 def menu_item[T](items: Iterable[tuple[str, T]], name: str, last: bool) -> T:
     """The item with this name. The last one must match to the letter: "Recalculate" acts at once, and
     "Recalculate..." asks first."""
-    found = [item for text, item in items if (text if last else clean(text)) == name]
+    named = [(text, item) for text, item in items if (text if last else clean(text)) == name]
+    if len(named) > 1 and not last:  # a "Print" submenu beside "Print..."
+        named = [(text, item) for text, item in named if not opens_dialog(text)] or named
+    found = [item for _, item in named]
     if not found:
         raise IronError("ELEMENT_NOT_FOUND", f"Menu '{clean(name)}' was not found.")
     if len(found) > 1:

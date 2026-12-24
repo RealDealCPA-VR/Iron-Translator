@@ -6,6 +6,7 @@ not change for callers. A doubtful one must be settled by a person before the re
 from __future__ import annotations
 
 import re
+from collections import Counter
 from difflib import SequenceMatcher
 from typing import Literal
 
@@ -139,6 +140,7 @@ def _match_screens(old: AppModel, new: AppModel) -> dict[str, str]:
 def match(old: AppModel, new: AppModel, confirmed: dict[str, str] | None = None) -> tuple[list[Match], dict[str, str]]:
     screens = _match_screens(old, new)
     olds, news = old.elements(), new.elements()
+    labels = _labels(olds) | _labels(news)
     pairs: dict[str, tuple[str, float, float]] = {}
     ranked = sorted(
         ((score(o, n, screens), ok, nk) for ok, o in olds.items() for nk, n in news.items() if o.role == n.role),
@@ -163,7 +165,10 @@ def match(old: AppModel, new: AppModel, confirmed: dict[str, str] | None = None)
             n = news[confirmed[ok]]
             result.append(
                 Match(
-                    old=ok, new=n.key, status="healed", changes=["confirmed by the operator", *_changes(o, n, screens)]
+                    old=ok,
+                    new=n.key,
+                    status="healed",
+                    changes=["confirmed by the operator", *_changes(o, n, screens, _twins(o, n, labels))],
                 )
             )
             continue
@@ -172,7 +177,7 @@ def match(old: AppModel, new: AppModel, confirmed: dict[str, str] | None = None)
             continue
         nk, s, margin = pairs[ok]
         n = news[nk]
-        changes = _changes(o, n, screens)
+        changes = _changes(o, n, screens, _twins(o, n, labels))
         if not changes:
             status = "same"
         elif s >= HEAL and margin >= MARGIN and not any(c.startswith(_DOUBT) for c in changes):
@@ -188,7 +193,18 @@ _DOUBT = ("risk", "moved", "place among")
 _QUIET = ("options", "columns", "group")
 
 
-def _changes(o: Element, n: Element, screens: dict[str, str]) -> list[str]:
+def _labels(elements: dict[str, Element]) -> Counter:
+    return Counter((e.screen, e.role, e.label) for e in elements.values())
+
+
+def _twins(o: Element, n: Element, labels: Counter) -> bool:
+    """Only their place tells some controls apart. Then a new place may mean a different control."""
+    if o.automation_id and n.automation_id:
+        return False
+    return not o.label or max(labels[e.screen, e.role, e.label] for e in (o, n)) > 1
+
+
+def _changes(o: Element, n: Element, screens: dict[str, str], twins: bool) -> list[str]:
     out = [
         f"{f}: '{getattr(o, f)}' -> '{getattr(n, f)}'"
         for f in ("automation_id", "label")
@@ -201,7 +217,7 @@ def _changes(o: Element, n: Element, screens: dict[str, str]) -> list[str]:
         out.append(f"{what}: {'/'.join(o.container)} -> {'/'.join(n.container)}")
     if screens.get(n.screen) != o.screen and o.role in COMMAND_ROLES:
         out.append(f"moved: screen '{o.screen}' -> '{n.screen}'")
-    if not (o.automation_id and n.automation_id) and (o.index, o.siblings) != (n.index, n.siblings):
+    if twins and (o.index, o.siblings) != (n.index, n.siblings):
         out.append(f"place among identical controls: {o.index + 1} of {o.siblings} -> {n.index + 1} of {n.siblings}")
     if o.columns != n.columns:
         out.append(f"columns: {o.columns} -> {n.columns}")
@@ -220,7 +236,7 @@ def compare(
 ) -> tuple[DriftReport, Contract]:
     """The report, and the contract to use if the operator accepts it. In `confirmed`, a control that the operator
     says is gone has an empty new key."""
-    seen = [e for e in contract.model.elements().values() if e.visual_hash]
+    seen = [e for e in contract.model.elements().values() if e.looks]
     model = _carry_seen(contract.model, model) if seen else model
     matches, screens = match(contract.model, model, confirmed)
     proposed = _rebase(contract, model, matches, screens, discovery or contract.discovery)
@@ -277,7 +293,7 @@ def _carry_seen(old: AppModel, new: AppModel) -> AppModel:
     """Plain exploration cannot see what a program draws itself, so keep what Claude mapped."""
     new = new.model_copy(deep=True)
     for s in old.screens:
-        seen = [e.model_copy(deep=True) for e in s.elements if e.visual_hash]
+        seen = [e.model_copy(deep=True) for e in s.elements if e.looks]
         home = new.screen(s.id)
         if home:
             home.elements += seen
@@ -326,11 +342,11 @@ def _rebase(
     fresh = model.model_copy(deep=True)
     reserved = {s.id for s in contract.model.screens}
     renamed = {s.id: screens.get(s.id) or (f"{s.id}_new" if s.id in reserved else s.id) for s in fresh.screens}
-    taken = set(alias.values())
+    taken = set(olds)
     final: dict[str, str] = {}
     for key in model.elements():
         # A new control must not inherit an old control's key.
-        name = alias.get(key) or unique(key, taken | olds.keys(), "~")
+        name = alias.get(key) or unique(key, taken, "~")
         taken.add(name)
         final[key] = name
     for s in fresh.screens:

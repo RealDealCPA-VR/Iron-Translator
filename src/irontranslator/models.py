@@ -51,7 +51,6 @@ class Element(Model):
     label: str = ""
     param: str = ""
     automation_id: str = ""
-    class_name: str = ""
     container: list[str] = []
     index: int = 0
     siblings: int = Field(default=1, description="How many controls shared this role, name and container")
@@ -62,7 +61,7 @@ class Element(Model):
     read_only: bool = False
     password: bool = False
     rect: list[float] = Field(default=[], description="x, y, width, height as fractions of the window")
-    visual_hash: str = Field(default="", description="How a control known only by sight looks")
+    looks: list[str] = Field(default=[], description="Pictures of a control known only by sight")
 
 
 class Step(Model):

@@ -57,6 +57,7 @@ def generate(contract: Contract, out: Path) -> Path:
     app = contract.app.name.replace('"', "'").replace("\\", "/")
     _write(out / "server.py", SERVER.format(app=app))
     _write(out / "tests" / "test_adapter.py", TEST.format(app=app))
+    _write(out / "pytest.ini", "[pytest]\n")  # without it, pytest searches every folder above this one
     _write(
         out / "mcp.json",
         json.dumps(

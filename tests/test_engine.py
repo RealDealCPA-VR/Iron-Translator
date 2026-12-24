@@ -294,3 +294,18 @@ def test_a_program_that_returns_to_its_last_focused_tab_is_kept_on_the_right_one
     driver = Restoring(app)
     e = Engine(contract, Policy(mode="read_write"), connect=lambda *_: driver, settle=0.2)
     assert e.call("entry_save", {**SAVE, "name": "A Co"})["success"]
+
+
+def test_the_programs_own_spelling_of_a_value_is_passed_back(contract, app):
+    """1250 becomes 1,250.00 when the focus leaves. Whether that is the same is for the caller to say."""
+
+    def left(field):
+        if app.values.get("txtName", "").isdigit():
+            app.values["txtName"] = f"{int(app.values['txtName']):,}.00"
+
+    app.left = left
+    e = engine(contract, app, mode="read_write")
+    first = e.call("entry_save", {**SAVE, "name": "1250"})
+    assert first["error"] == "READBACK_MISMATCH" and "Save" not in app.pressed
+    assert first["context"] == {"field": "name", "now": "1,250.00"}
+    assert e.call("entry_save", {**SAVE, "name": first["context"]["now"]})["success"]

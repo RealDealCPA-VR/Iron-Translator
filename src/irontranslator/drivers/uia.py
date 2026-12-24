@@ -102,6 +102,7 @@ class UiaDriver:
         self.pid = pid
         self.action_timeout = action_timeout
         self._proc = psutil.Process(pid)
+        self._exe = self._proc.exe()
         self._uia = comtypes.CoCreateInstance(U.CUIAutomation8._reg_clsid_, interface=U.IUIAutomation2)
         # Otherwise even a read brings the program to the front, and what a person is typing lands in it.
         self._uia.AutoSetFocus = False
@@ -119,12 +120,16 @@ class UiaDriver:
         by_name = len(want.parts) == 1
         if not by_name:
             want = want.resolve()
-        found = []
+        drivers = []
         for p in psutil.process_iter(["pid", "exe", "name"]):
             path = p.info["exe"]
             if path and (Path(path) == want or (by_name and Path(path).name.lower() == want.name.lower())):
-                found.append(p.info["pid"])
-        drivers = [d for d in map(cls, found) if d._hwnds()]
+                try:
+                    driver = cls(p.info["pid"])
+                except psutil.NoSuchProcess:  # it closed since it was listed
+                    continue
+                if driver._hwnds():
+                    drivers.append(driver)
         if len(drivers) > 1:  # they may have different companies or clients open
             raise IronError("SEVERAL_COPIES", f"{len(drivers)} copies of {want.name} are running.")
         if not drivers or not drivers[0].windows():
@@ -139,20 +144,20 @@ class UiaDriver:
         while time.monotonic() < end:
             if proc.poll() is not None:
                 raise IronError("APP_NOT_RUNNING", f"{exe.name} exited with code {proc.returncode} at start.")
-            driver = cls(proc.pid)
             try:
+                driver = cls(proc.pid)
                 if driver.windows():
                     return driver
-            except IronError:
-                pass  # its window is there, but it is still loading
+            except (IronError, psutil.NoSuchProcess):
+                pass  # it is still loading, or it has just closed, which the next round reports
             time.sleep(0.15)
         raise IronError("APP_NOT_RUNNING", f"{exe.name} showed no window within {wait:.0f} s.")
 
     def alive(self) -> bool:
-        return self._proc.is_running() and self._proc.status() != psutil.STATUS_ZOMBIE
+        return self._proc.is_running()
 
     def exe(self) -> str:
-        return self._proc.exe()
+        return self._exe
 
     # ---- reading -----------------------------------------------------------------------------------------
 
