@@ -52,6 +52,7 @@ Now an agent wants to add a client. Its first call changes nothing, and shows th
 ```jsonc
 // entry_save {"client_id": "NEWCO", "name": "New Company LLC", "amount": "1250", "state": "TX"}
 {
+  "window": "Legacy Ledger",
   "dry_run": true,
   "plan": [
     {"set": "client_id", "from": "",   "to": "NEWCO"},
@@ -60,11 +61,13 @@ Now an agent wants to add a client. Its first call changes nothing, and shows th
     {"set": "state",     "from": "CA", "to": "TX"},
     {"press": "Save"}
   ],
-  "note": "Nothing was changed. Call again with dry_run false to do this."
+  "note": "Nothing was changed. If `window` is the right client or file, call again with dry_run false and
+           expected_window set to it."
 }
 ```
 
-With writes allowed and `dry_run: false`, it types each value, reads each one back, and only then presses Save:
+The real call must name that window. If someone has opened another client since, nothing is typed. With writes allowed,
+`dry_run: false` and the right window, it types each value, reads each one back, and only then presses Save:
 
 ![The demo program after the call: the entry form is filled in and says Saved NEWCO, and the new client is in the list](docs/assets/demo.png)
 
@@ -76,7 +79,7 @@ And if the agent gets ideas about the bank:
   "success": false,
   "error": "NOT_APPROVED",
   "message": "'reports_transmit_to_bank' (risk: external) is not approved.",
-  "remediation": "The operator must approve this tool by name in policy.json."
+  "remediation": "Only a person can approve this tool, with `iron policy <workspace> --approve <tool>`. A file edit does not."
 }
 ```
 
@@ -91,7 +94,8 @@ What must be true before you let an agent near software that holds real money?
 3. **A tool is not real until it has been tested.** Each one is checked against the live program. One that fails is
    switched off until it passes.
 4. **Permission is given, not assumed.** Adapters start read-only. Anything that deletes, sends, pays, prints or exits,
-   or that it cannot classify, needs your approval by name.
+   or that it cannot classify, needs your approval by name. Only a person can give it: Windows asks, and an agent that
+   edits the policy file gets nothing.
 5. **Software changes.** Every contract knows which build it was made for. A different build refuses writes until you have
    seen what changed.
 
@@ -151,6 +155,10 @@ iron policy workspaces\legacy_ledger --mode read_write
 iron policy workspaces\legacy_ledger --approve clients_delete_client
 ```
 
+Windows asks for an administrator's consent, then shows exactly what will be allowed. Your answer is stored where ordinary
+programs cannot write, and holds only for these tools as they are now. After an update you are asked again
+(`iron policy <workspace> --confirm`).
+
 ## When the vendor ships an update
 
 Version 2 of the demo renames a menu, a field and the Save button, and removes a field. Compare it with your adapter:
@@ -186,7 +194,12 @@ is 0 (compatible), 3 (needs review) or 4 (breaking), so a scheduled job can watc
   window titles or recently opened files.
 - **No credentials, ever.** Password fields are never read or written. A person signs in.
 - **The audit log** records which fields were used, not what was in them.
-- **No AI model is needed.** Exploring, building, verifying and running all happen on your computer.
+- **Building needs no AI model.** Exploring, building and verifying all happen on your computer.
+
+**Using an adapter is different. Whatever a tool reads goes to the agent that called it, and so, for most agents, to the
+company that runs its AI model.** That includes the window's title, which often names the client. For regulated data, such
+as tax returns, payroll or health records, find out first what the law, your clients and your agreement with that company
+allow. In the United States, tax preparers should look at section 7216 of the tax code.
 
 Drop-down choices and tab names can themselves be data, such as a list of clients. Look at `model.json` before you share a
 workspace. Git ignores `workspaces/` for this reason.
@@ -219,6 +232,11 @@ Opus 5.6 requires 30-day data retention. If Claude declines a request, the API r
 - **Date pickers get no tool.** Windows gives automation no way to type into them.
 - **Writing brings the program to the front,** because many programs save a field only when the focus leaves it. Do not
   type during a write. Reading works in the background.
+- **The window's title must say what is open.** The client check compares titles. If a program shows the same title for
+  every client, the check cannot help, and exploring says so.
+- **An agent with a shell needs no adapter.** The permissions here stop an agent from widening its own access. They cannot
+  stop a program that runs under your Windows account from operating other programs by itself. Give an agent the adapter,
+  not a command line, on a computer with real data.
 - **One copy, one main window.** With two clients open side by side, calls stop rather than choose.
 - **ODBC drivers and data files are reported, not used.** No tools are generated for them yet.
 - **In-process COM classes must match Python's bitness.** Use 32-bit Python for a 32-bit SDK.

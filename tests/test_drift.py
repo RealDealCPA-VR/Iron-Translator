@@ -1,12 +1,11 @@
 import pytest
-from conftest import explore, ledger
+from conftest import Agent, explore, ledger
 
 from irontranslator.drift.compare import carry_policy, compare, similarity
 from irontranslator.drivers.base import Node
 from irontranslator.drivers.fake import FakeApp, FakeDriver, button, edit
 from irontranslator.mapping.build import build_contract
 from irontranslator.models import Policy, Risk
-from irontranslator.runtime.engine import Engine
 
 
 @pytest.fixture
@@ -44,13 +43,13 @@ def test_tool_names_and_arguments_survive(contract, upgraded):
     assert "name" in inputs and "email" in inputs and "memo" not in inputs
     assert report.verdict == "breaking"
     assert any(t.tool == "entry_save" and t.change == "inputs_removed" and t.detail == "memo" for t in report.tools)
-    engine = Engine(proposed, Policy(mode="read_write"), connect=lambda *_: FakeDriver(app), settle=0.2)
+    engine = Agent(proposed, Policy(mode="read_write"), connect=lambda *_: FakeDriver(app), settle=0.2)
     assert engine.call("entry_save", {"client_id": "NEW", "name": "New Co", "dry_run": False})["success"]
     assert app.tables["lvClients"][1][-1] == ["NEW", "New Co"]
 
 
 def test_the_old_contract_refuses_to_guess_on_the_new_version(contract):
-    engine = Engine(contract, Policy(mode="read_write"), connect=lambda *_: FakeDriver(ledger(2)), settle=0.2)
+    engine = Agent(contract, Policy(mode="read_write"), connect=lambda *_: FakeDriver(ledger(2)), settle=0.2)
     assert engine.call("entry_save", {"name": "X", "dry_run": False})["error"] == "ELEMENT_NOT_FOUND"
 
 

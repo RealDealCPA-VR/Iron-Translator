@@ -4,6 +4,7 @@ import json
 
 import httpx2
 import pytest
+from conftest import Agent
 from PIL import Image, ImageDraw
 
 anthropic = pytest.importorskip("anthropic")
@@ -15,7 +16,6 @@ from irontranslator.mapping.enrich import Reply, ToolText, apply  # noqa: E402
 from irontranslator.models import Policy, Risk  # noqa: E402
 from irontranslator.pixels import picture as look  # noqa: E402
 from irontranslator.pixels import same_picture  # noqa: E402
-from irontranslator.runtime.engine import Engine  # noqa: E402
 
 
 def picture(shift=0, tab=False):
@@ -90,7 +90,7 @@ def test_vision_loop(app):
     contract = build_contract(model)
     tool = next(c for c in contract.capabilities if c.backend == "vision")
     call = {"dry_run": False}
-    make = lambda **p: Engine(contract, Policy(mode="read_write", **p), connect=lambda *_: driver, settle=0.1)  # noqa: E731
+    make = lambda **p: Agent(contract, Policy(mode="read_write", **p), connect=lambda *_: driver, settle=0.1)  # noqa: E731
     assert make().call(tool.id, call)["error"] == "NOT_APPROVED"
     assert make(approved=[tool.id]).call(tool.id, call)["success"] and app.pressed[-1].startswith("click:0.22")
     driver.capture = lambda w: picture(shift=40)  # the button moved: refuse to click whatever is there now
@@ -133,7 +133,7 @@ def test_a_click_becomes_a_step_that_can_be_repeated(app):
     tool = next(c for c in contract.capabilities if c.screen == screen.id)
     assert "first clicks journal" in tool.description
     view["shift"] = 0  # the person went back to the first view
-    engine = Engine(contract, Policy(mode="read_write", approved=[tool.id]), connect=lambda *_: driver, settle=0.1)
+    engine = Agent(contract, Policy(mode="read_write", approved=[tool.id]), connect=lambda *_: driver, settle=0.1)
     assert engine.call(tool.id, {"dry_run": False})["success"]
     assert app.pressed[-2:] == ["click:0.05,0.05", "click:0.53,0.27"]
 
@@ -223,7 +223,7 @@ def test_a_tab_is_known_open_and_closed_but_a_button_only_as_it_was(app):
     explore_with_claude(driver, model, lambda what: True, client=client)
     contract = build_contract(model)
     tools = {c.title: c.id for c in contract.capabilities if c.backend == "vision"}
-    e = Engine(contract, Policy(mode="read_write", approved=[*tools.values()]), connect=lambda *_: driver, settle=0.1)
+    e = Agent(contract, Policy(mode="read_write", approved=[*tools.values()]), connect=lambda *_: driver, settle=0.1)
     call = lambda label: e.call(next(v for k, v in tools.items() if label in k), {"dry_run": False})  # noqa: E731
     view["tab"] = 0
     assert [call("Submit")["success"] for _ in range(2)] == [True, True]

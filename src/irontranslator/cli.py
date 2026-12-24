@@ -248,6 +248,7 @@ def translate(
         build(work, False)
         _say("4/4 Verifying")
         ok = _verify(work, driver, False)
+    _say("What a tool reads goes to the agent that called it, and so to the company that runs its AI model.")
     _say(f"Tools: {work / 'adapter' / 'TOOLS.md'}")
     _say(f"Client configuration: {work / 'adapter' / 'mcp.json'}")
     raise typer.Exit(0 if ok else 1)
@@ -334,6 +335,8 @@ def accept(work: Work) -> None:
     _say(f"Contract r{contract.revision} is in use. Run `iron verify {work}` next, and restart any MCP client.")
     for tool in ended:
         _say(f"  Approval withdrawn, its control changed: {tool}")
+    if policy_file.exists() and load(Policy, policy_file) != Policy():
+        _say(f"  The tools have changed, so what they may do must be confirmed again: iron policy {work} --confirm")
 
 
 @app.command()
@@ -343,25 +346,51 @@ def policy(
     approve: Annotated[list[str] | None, typer.Option(help="Allow a tool that needs approval.")] = None,
     block: Annotated[list[str] | None, typer.Option(help="Never allow a tool.")] = None,
     revoke: Annotated[list[str] | None, typer.Option(help="Undo an approval or a block.")] = None,
+    confirm: Annotated[bool, typer.Option("--confirm", help="Confirm policy.json as it is.")] = False,
 ) -> None:
-    """Show or change what the adapter may do."""
-    path = work / "adapter" / "policy.json"
-    contract, current = load(Contract, work / "contract.json"), load(Policy, path)
+    """Show or change what the adapter may do. Windows asks a person to confirm a change."""
+    from .runtime import grants
+
+    folder = work / "adapter"
+    contract, asked = load(Contract, folder / "contract.json"), load(Policy, folder / "policy.json")
+    digest, given = grants.digest(contract), grants.read(folder)
+    # Start from what a person has allowed. Otherwise a line that an agent put in policy.json could ride along.
+    allowed = grants.limit(asked, given, digest)
+    current = asked if confirm else allowed
     for tool in [*(approve or []), *(block or [])]:
         if not contract.capability(tool):
-            raise typer.BadParameter(f"There is no tool '{tool}'. See {work / 'adapter' / 'TOOLS.md'}.")
+            raise typer.BadParameter(f"There is no tool '{tool}'. See {folder / 'TOOLS.md'}.")
     gone = set(revoke or [])
-    updated = Policy.model_validate(
+    wanted = Policy.model_validate(
         current.model_dump()
         | {
             "mode": mode or current.mode,
             "approved": sorted((set(current.approved) | set(approve or [])) - gone),
-            "blocked": sorted((set(current.blocked) | set(block or [])) - gone),
+            "blocked": sorted((set(allowed.blocked) | set(block or [])) - gone),
         }
     )
-    if updated != current:
-        save(updated, path)
-    _say(updated.model_dump_json(indent=2))
+    code = 0
+    if mode or approve or block or revoke or confirm:
+        grant = grants.Grant(contract=digest, policy=wanted)
+        stricter = grants.limit(wanted, given, digest) == wanted
+        if stricter:  # this needs nobody's leave
+            save(wanted, folder / "policy.json")
+        if grant != given and (given or not stricter):
+            _say("Windows will now ask you to confirm.")
+            if grants.confirm(folder, grant):
+                save(wanted, folder / "policy.json")
+            elif stricter:
+                _say("Not confirmed. The change applies, but editing policy.json could undo it.")
+            else:
+                _say("Not confirmed, so nothing was changed.")
+                code = 1
+    asked, given = load(Policy, folder / "policy.json"), grants.read(folder)
+    allowed = grants.limit(asked, given, digest)
+    _say(allowed.model_dump_json(indent=2))
+    if allowed.model_dump(exclude={"blocked"}) != asked.model_dump(exclude={"blocked"}):
+        why = "The tools have changed since you agreed" if given and given.contract != digest else "Nobody has agreed"
+        _say(f"policy.json asks for more. {why}, so it does not count. To agree: iron policy {work} --confirm")
+    raise typer.Exit(code)
 
 
 @app.command()

@@ -24,6 +24,14 @@ DRY_RUN = {
 }
 
 
+EXPECTED_WINDOW = {
+    "type": "string",
+    "description": "Needed when dry_run is false: the `window` that the dry run returned, once you have checked it is "
+    "the right client or file. If another one is open by then, nothing is changed.",
+}
+SWITCHES = {"dry_run": DRY_RUN, "expected_window": EXPECTED_WINDOW}  # inputs that are not fields of the program
+
+
 def build_contract(model: AppModel, discovery: Discovery | None = None) -> Contract:
     contract = Contract(app=model.app, model=model, discovery=discovery)
     caps: list[Capability] = []
@@ -61,8 +69,13 @@ def field_schema(e: Element, write: bool = False) -> dict:
 def _inputs(fields: list[Element], write: bool) -> dict:
     props = {e.param: field_schema(e, write) for e in fields}
     if write:
-        props["dry_run"] = DRY_RUN
+        props |= SWITCHES
     return {"type": "object", "properties": props, "additionalProperties": False}
+
+
+def _shown(**props: dict) -> dict:
+    """What a tool that reads the screen returns, with the window it came from."""
+    return _result(window={"type": "string"}, **props)
 
 
 def _result(**props: dict) -> dict:
@@ -88,7 +101,7 @@ def _screen_capabilities(model: AppModel, screen: Screen) -> list[Capability]:
                 description=f"Read the {len(fields)} field(s) on {where}.",
                 steps=[Step(op="read", element=e.key, param=e.param) for e in fields],
                 input_schema=_inputs([], False),
-                output_schema=_result(
+                output_schema=_shown(
                     fields={"type": "object", "properties": {e.param: field_schema(e) for e in fields}}
                 ),
             )
@@ -128,7 +141,7 @@ def _screen_capabilities(model: AppModel, screen: Screen) -> list[Capability]:
                         "offset": {"type": "integer", "minimum": 0, "default": 0},
                     },
                 },
-                output_schema=_result(rows={"type": "array"}, total={"type": "integer"}, has_more={"type": "boolean"}),
+                output_schema=_shown(rows={"type": "array"}, total={"type": "integer"}, has_more={"type": "boolean"}),
             )
         )
     openers = {s.entry[-1].element for s in model.screens if s.kind == "dialog"}

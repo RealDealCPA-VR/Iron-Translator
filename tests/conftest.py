@@ -8,6 +8,8 @@ from irontranslator.drivers.fake import FakeApp, FakeDriver, button, check, comb
 from irontranslator.explore.crawler import Explorer
 from irontranslator.mapping.build import build_contract
 from irontranslator.models import AppIdentity
+from irontranslator.runtime import grants
+from irontranslator.runtime.engine import Engine
 
 ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT / "examples" / "legacy_ledger"))
@@ -79,3 +81,29 @@ def app():
 @pytest.fixture
 def contract(app):
     return build_contract(explore(app))
+
+
+class Agent(Engine):
+    """An engine called by an agent that looks at the window it is shown, and then names it."""
+
+    def call(self, name, arguments=None):
+        result = super().call(name, arguments)
+        if result.get("error") == "WINDOW_NOT_CONFIRMED" and "expected_window" not in arguments:
+            return super().call(name, {**arguments, "expected_window": result["context"]["window"]})
+        return result
+
+
+@pytest.fixture
+def person(monkeypatch):
+    """Someone at the computer, who says yes unless `person["says"]` is False. Nothing reaches the real registry."""
+    given = {"says": True, "asked": 0}
+
+    def confirm(folder, grant):
+        given["asked"] += 1
+        if given["says"]:
+            given[folder.resolve()] = grant
+        return given["says"]
+
+    monkeypatch.setattr(grants, "confirm", confirm)
+    monkeypatch.setattr(grants, "read", lambda folder: given.get(folder.resolve()))
+    return given

@@ -7,6 +7,7 @@ import sys
 import time
 from collections.abc import Callable
 from datetime import datetime
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,13 @@ from ..identify import flatten, slug, status_text, texts
 from ..mapping.build import approval_needed, is_read
 from ..models import Capability, Contract, Policy, Risk, load, now
 from ..safety import SIGN_IN
+from . import grants
 from .navigate import Navigator
+
+NOT_DONE = (
+    "Nothing was changed. If `window` is the right client or file, call again with dry_run false and expected_window "
+    "set to it."
+)
 
 
 def windows_driver(contract: Contract, policy: Policy) -> Driver:
@@ -58,7 +65,20 @@ class Engine:
         if isinstance(self._policy_source, Policy):
             return self._policy_source
         # Read every time. Two quick saves can share a timestamp, and a revoked approval must never linger.
-        return load(Policy, self._policy_source)
+        return grants.limit(self._asked(), grants.read(self._policy_source.parent), self._digest)
+
+    def _asked(self) -> Policy:
+        source = self._policy_source
+        return source if isinstance(source, Policy) else load(Policy, source)
+
+    @cached_property
+    def _digest(self) -> str:
+        return grants.digest(self.contract)
+
+    def _needs_approval(self, cap: Capability) -> bool:
+        """Also when the way to its screen is a click on something known only by sight."""
+        screen = self.contract.model.screen(cap.screen)
+        return approval_needed(cap) or any(s.op == "invoke" for s in (screen.entry if screen else []))
 
     def visible(self) -> list[Capability]:
         """Tools worth showing a caller. Ones that need approval stay hidden until they have it."""
@@ -66,7 +86,7 @@ class Engine:
         return [
             c
             for c in self.contract.capabilities
-            if c.enabled and c.id not in p.blocked and (not approval_needed(c) or c.id in p.approved)
+            if c.enabled and c.id not in p.blocked and (not self._needs_approval(c) or c.id in p.approved)
         ]
 
     def _gate(self, cap: Capability, dry_run: bool) -> None:
@@ -75,7 +95,7 @@ class Engine:
             raise IronError("BLOCKED", f"'{cap.id}' is switched off: {cap.disabled_reason}", tool=cap.id)
         if cap.id in p.blocked:
             raise IronError("BLOCKED", f"'{cap.id}' is blocked.", tool=cap.id)
-        if approval_needed(cap) and cap.id not in p.approved:
+        if self._needs_approval(cap) and cap.id not in p.approved:
             raise IronError("NOT_APPROVED", f"'{cap.id}' (risk: {cap.risk}) is not approved.", tool=cap.id)
         if not is_read(cap) and not dry_run and p.mode != "read_write":
             raise IronError("READ_ONLY", "This adapter is in read-only mode.", tool=cap.id)
@@ -126,9 +146,11 @@ class Engine:
                 {"tool": c.id, "reason": c.disabled_reason} for c in self.contract.capabilities if not c.enabled
             ],
         }
+        if self._asked().model_dump(exclude={"blocked"}) != self.policy.model_dump(exclude={"blocked"}):
+            out["not_confirmed"] = "policy.json asks for more than a person has allowed. See `iron policy <workspace>`."
         try:
             self._driver = None  # look again: the program may have been restarted
-            Navigator(self.driver(), self.contract.model, self.settle)
+            out["window"] = Navigator(self.driver(), self.contract.model, self.settle).title()
             out |= {"connected": True, "ready": True, "version_warning": self.version_note(self.driver().exe())}
         except IronError as e:
             out |= {"connected": e.name not in {"APP_NOT_RUNNING"}, "ready": False, "problem": e.to_dict()}
@@ -141,12 +163,16 @@ class Engine:
         started, args = time.monotonic(), dict(arguments or {})
         cap = self.contract.capability(name)
         dry_run = bool(args.pop("dry_run", True)) if cap and not is_read(cap) else False
+        expected = args.pop("expected_window", None)
         try:
             if cap is None:
                 raise IronError("UNKNOWN_CAPABILITY", f"There is no tool '{name}'.")
             self._validate(cap, arguments or {})
             self._gate(cap, dry_run)
-            result = self._com_call(cap, args, dry_run) if cap.backend == "com" else self._ui_call(cap, args, dry_run)
+            if cap.backend == "com":
+                result = self._com_call(cap, args, dry_run)
+            else:
+                result = self._ui_call(cap, args, dry_run, expected)
         except IronError as e:
             result = e.to_dict()
         except Exception as e:  # a dead window or a COM fault: report it, keep the server up
@@ -190,7 +216,7 @@ class Engine:
         except OSError as e:  # the action is done; an error now would invite the caller to do it again
             result["audit_warning"] = f"This call could not be written to the audit log: {e.strerror}."
 
-    def _ui_call(self, cap: Capability, args: dict[str, Any], dry_run: bool) -> dict[str, Any]:
+    def _ui_call(self, cap: Capability, args: dict[str, Any], dry_run: bool, expected: str | None) -> dict[str, Any]:
         driver = self.driver()
         warning = self.version_note(driver.exe())
         if not is_read(cap) and not dry_run:
@@ -200,6 +226,13 @@ class Engine:
         result: dict[str, Any] = {"success": True}
         try:
             nav.go(screen.entry if screen else [], focus=not is_read(cap) and not dry_run)
+            result["window"] = window = nav.title()
+            if expected is not None and expected.strip() != window:
+                raise IronError("WINDOW_NOT_CONFIRMED", f"'{window}' is open, not '{expected}'.", window=window)
+            if expected is None and not is_read(cap) and not dry_run:
+                raise IronError(
+                    "WINDOW_NOT_CONFIRMED", f"'{window}' is open. Is that the one to change?", window=window
+                )
             if cap.kind == "read":
                 nodes = nav.find_all([self._elements[s.element] for s in cap.steps])
                 result["fields"] = {s.param: driver.get_value(n) for s, n in zip(cap.steps, nodes, strict=True)}
@@ -260,7 +293,7 @@ class Engine:
                 elif element.role != "MenuItem":
                     nav.find(element)
                 plan.append({"press": element.label})
-        return {"dry_run": True, "plan": plan, "note": "Nothing was changed. Call again with dry_run false to do this."}
+        return {"dry_run": True, "plan": plan, "note": NOT_DONE}
 
     def _write(self, cap: Capability, args: dict, nav: Navigator, driver: Driver) -> dict[str, Any]:
         written = {}

@@ -13,6 +13,7 @@ from typing import Literal
 from ..drivers.base import Driver, Node, poll
 from ..errors import IronError
 from ..identify import COMMAND_ROLES, FIELD_ROLES, TABLE_ROLES, Flat, flatten, slug, unique
+from ..mapping.build import SWITCHES
 from ..models import AppIdentity, AppModel, Element, Risk, Screen, Step
 from ..safety import DISMISS, SEVERITY, SIGN_IN, classify, clean, needs_approval, safe_to_open
 
@@ -49,6 +50,10 @@ class Explorer:
         if sum(w.enabled and not w.owned for w in self.driver.windows()) > 1:
             self.model.notes.append("The program has more than one window of its own open. Only one was mapped.")
         # Not the window's own title, which often names the open file or client.
+        if slug(main.name) == slug(self.model.app.name):
+            self.model.notes.append(
+                "The window's title does not say which client or file is open, so calls cannot tell."
+            )
         screen = Screen(id="main", title=self.model.app.name, kind="main")
         self.model.screens.append(screen)
         menus = self._menus(main, screen)
@@ -109,7 +114,7 @@ class Explorer:
             param = ""
             if n.role in FIELD_ROLES:
                 stem = slug(f.label) or _strip_prefix(n.automation_id) or f"field_{len(params) + 1}"
-                param = unique(stem, params)
+                param = unique(stem, params | SWITCHES.keys())
                 params.add(param)
             element = Element(
                 key=key,

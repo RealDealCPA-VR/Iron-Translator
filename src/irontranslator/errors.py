@@ -8,8 +8,14 @@ CODES = {
     "INVALID_ARGUMENTS": (1001, "Fix the arguments and call again."),
     "UNKNOWN_CAPABILITY": (1002, "List the tools to see what this adapter offers."),
     "BAD_FILE": (1003, "Correct the file, restore it from the workspace's history folder, or run `iron build` again."),
-    "READ_ONLY": (2001, "The operator can allow writes by setting mode to read_write in policy.json."),
-    "NOT_APPROVED": (2002, "The operator must approve this tool by name in policy.json."),
+    "READ_ONLY": (
+        2001,
+        "Only a person can allow writes, with `iron policy <workspace> --mode read_write`. A file edit does not.",
+    ),
+    "NOT_APPROVED": (
+        2002,
+        "Only a person can approve this tool, with `iron policy <workspace> --approve <tool>`. A file edit does not.",
+    ),
     "BLOCKED": (2003, "The operator has blocked this tool in policy.json."),
     "VERSION_CHANGED": (2004, "Run `iron drift` and accept the result before writing to the updated application."),
     "APP_NOT_RUNNING": (3001, "Start the application, sign in if needed, then call again."),
@@ -24,6 +30,11 @@ CODES = {
     "READBACK_MISMATCH": (
         4005,
         "The application changed the value, and nothing was submitted. If `now` means the same, send it in that form.",
+    ),
+    "WINDOW_NOT_CONFIRMED": (
+        4007,
+        "If `window` is the right client or file, call again with expected_window set to it. If not, ask a person to "
+        "open the right one.",
     ),
     "OUTCOME_UNKNOWN": (4006, "Do not repeat the call. Read the screen first, to see whether it took effect."),
     "BACKEND_ERROR": (5001, "See the message from the application or SDK."),

@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import Agent
 from live import install, only_windows, running
 
 from irontranslator.adapter.generate import generate
@@ -13,7 +14,7 @@ from irontranslator.drivers.base import poll
 from irontranslator.explore.crawler import Explorer
 from irontranslator.mapping.build import build_contract
 from irontranslator.models import Contract, Policy, load, save
-from irontranslator.runtime.engine import Engine
+from irontranslator.runtime import grants
 from irontranslator.verify.suite import verify
 
 pytestmark = [pytest.mark.live, only_windows]
@@ -31,7 +32,7 @@ def ledger(tmp_path_factory):
 
 
 def engine(driver, contract, **policy):
-    return Engine(contract, Policy(**policy), connect=lambda *_: driver)
+    return Agent(contract, Policy(**policy), connect=lambda *_: driver)
 
 
 def test_exploring_left_no_trace(ledger):
@@ -104,13 +105,25 @@ def test_a_transmission_needs_approval(ledger):
     assert ok.call("reports_transmit_to_bank", {"dry_run": False})["success"] and sent.exists()
 
 
+SERVER = """
+from pathlib import Path
+from irontranslator.runtime import grants, server
+allowed = Path({allowed!r})
+grants.read = lambda folder: grants.Grant.model_validate_json(allowed.read_text()) if allowed.exists() else None
+server.serve(Path({adapter!r}))
+"""
+
+
 async def test_an_mcp_client_over_stdio(ledger):
     from mcp.client.client import Client
     from mcp.client.stdio import StdioServerParameters
 
     _, contract, folder = ledger
     adapter = generate(contract, folder / "adapter")
-    async with Client(StdioServerParameters(command=sys.executable, args=[str(adapter / "server.py")])) as client:
+    allowed = folder / "allowed.json"  # stands in for what a person confirmed
+    server = folder / "server.py"
+    server.write_text(SERVER.format(allowed=str(allowed), adapter=str(adapter)))
+    async with Client(StdioServerParameters(command=sys.executable, args=[str(server)])) as client:
         tools = {t.name: t for t in (await client.list_tools()).tools}
         assert "entry_save" in tools and "reports_transmit_to_bank" not in tools
         assert tools["list_clients"].annotations.read_only_hint
@@ -119,15 +132,19 @@ async def test_an_mcp_client_over_stdio(ledger):
         rows = await client.call_tool("list_clients", {"limit": 2})
         assert not rows.is_error and rows.structured_content["rows"][0]["Client ID"] == "ACME"
         write = {"client_id": "MCP1", "name": "Via MCP", "amount": "1", "dry_run": False}
+        write["expected_window"] = rows.structured_content["window"]
         refused = await client.call_tool("entry_save", write)
         assert refused.is_error and refused.structured_content["error"] == "READ_ONLY"
-        save(Policy(mode="read_write"), adapter / "policy.json")  # the operator's change applies without a restart
+        save(Policy(mode="read_write"), adapter / "policy.json")
+        refused = await client.call_tool("entry_save", write)
+        assert refused.structured_content["error"] == "READ_ONLY"  # a file is not a person
+        save(grants.Grant(contract=grants.digest(contract), policy=Policy(mode="read_write")), allowed)
         saved = await client.call_tool("entry_save", write)
         assert not saved.is_error and saved.structured_content["status_bar"] == "Saved MCP1"
         (adapter / "policy.json").write_text("{damaged")
         assert [t.name for t in (await client.list_tools()).tools] == ["adapter_status"]
     log = [json.loads(line) for line in (adapter / "logs" / "audit.jsonl").read_text().splitlines()]
-    assert [x["error"] for x in log] == ["", "READ_ONLY", ""] and "Via MCP" not in json.dumps(log)
+    assert [x["error"] for x in log] == ["", "READ_ONLY", "READ_ONLY", ""] and "Via MCP" not in json.dumps(log)
     assert load(Contract, adapter / "contract.json") == contract
 
 
@@ -164,4 +181,4 @@ def test_a_frozen_program_is_not_mistaken_for_a_closed_one(ledger):
 def test_two_copies_are_refused(ledger, tmp_path):
     _, contract, folder = ledger
     with running(folder / "app" / "LegacyLedger.exe", "--data", str(tmp_path)):
-        assert Engine(contract).call("read_entry")["error"] == "SEVERAL_COPIES"
+        assert Agent(contract).call("read_entry")["error"] == "SEVERAL_COPIES"

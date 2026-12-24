@@ -2,16 +2,18 @@ import json
 from datetime import datetime
 
 import pytest
+from conftest import Agent
 
 from irontranslator.drivers.base import Node
 from irontranslator.drivers.fake import FakeDriver, button, edit
 from irontranslator.errors import IronError
 from irontranslator.models import Policy, save
+from irontranslator.runtime import grants
 from irontranslator.runtime.engine import Engine, _native
 
 
 def engine(contract, app, **policy):
-    return Engine(contract, Policy(**policy), connect=lambda *_: FakeDriver(app), settle=0.2)
+    return Agent(contract, Policy(**policy), connect=lambda *_: FakeDriver(app), settle=0.2)
 
 
 def test_reads(contract, app):
@@ -72,7 +74,7 @@ def test_readback_mismatch_stops_before_saving(contract, app):
     driver = FakeDriver(app)
     real = driver.set_value
     driver.set_value = lambda n, v: real(n, str(v)[:4])  # a field that cuts off what is typed
-    e = Engine(contract, Policy(mode="read_write"), connect=lambda *_: driver, settle=0.2)
+    e = Agent(contract, Policy(mode="read_write"), connect=lambda *_: driver, settle=0.2)
     result = e.call("entry_save", {"client_id": "TOOLONG", "dry_run": False})
     assert result["error"] == "READBACK_MISMATCH" and "Save" not in app.pressed
 
@@ -115,28 +117,30 @@ def test_a_new_program_version_refuses_writes_but_allows_reads(contract, app, mo
 
 def test_audit_holds_field_names_not_values(contract, app, tmp_path):
     log = tmp_path / "audit.jsonl"
-    e = Engine(contract, Policy(mode="read_write"), audit=log, connect=lambda *_: FakeDriver(app), settle=0.2)
+    e = Agent(contract, Policy(mode="read_write"), audit=log, connect=lambda *_: FakeDriver(app), settle=0.2)
     e.call("entry_save", {"client_id": "PRIVATE", "dry_run": False})
-    entry = json.loads(log.read_text())
+    entry = json.loads(log.read_text().splitlines()[-1])
     assert entry["fields"] == ["client_id"] and entry["success"] and "PRIVATE" not in log.read_text()
 
 
-def test_policy_file_changes_apply_at_once(contract, app, tmp_path):
+def test_policy_file_changes_apply_at_once(contract, app, tmp_path, person):
     path = save(Policy(), tmp_path / "policy.json")
-    e = Engine(contract, path, connect=lambda *_: FakeDriver(app), settle=0.2)
+    grants.confirm(tmp_path, grants.Grant(contract=grants.digest(contract), policy=Policy(mode="read_write")))
+    e = Agent(contract, path, connect=lambda *_: FakeDriver(app), settle=0.2)
     call = {"client_id": "A", "dry_run": False}
     assert e.call("fill_entry", call)["error"] == "READ_ONLY"
     for _ in range(20):  # saves this close together can carry the same timestamp
         save(Policy(mode="read_write"), path)
-        assert e.call("fill_entry", {**call, "dry_run": True})["success"]
+        assert e.policy.mode == "read_write"
         save(Policy(), path)
         assert e.call("fill_entry", call)["error"] == "READ_ONLY"
 
 
 @pytest.mark.parametrize("damage", [lambda p: p.unlink(), lambda p: p.write_text("{ not json")])
-def test_a_missing_or_damaged_policy_stops_everything(contract, app, tmp_path, damage):
+def test_a_missing_or_damaged_policy_stops_everything(contract, app, tmp_path, damage, person):
+    grants.confirm(tmp_path, grants.Grant(contract=grants.digest(contract), policy=Policy(mode="read_write")))
     path = save(Policy(mode="read_write"), tmp_path / "policy.json")
-    e = Engine(contract, path, connect=lambda *_: FakeDriver(app), settle=0.2)
+    e = Agent(contract, path, connect=lambda *_: FakeDriver(app), settle=0.2)
     damage(path)
     result = e.call("fill_entry", {"client_id": "A", "dry_run": False})
     assert not result["success"] and "txtClientId" not in app.values, result
@@ -182,7 +186,7 @@ def test_numbers_match_whatever_their_type(contract, app):
     driver.get_value = lambda n: 5.0
     field = contract.capability("fill_entry").input_schema["properties"]["name"]
     field["type"] = "number"
-    e = Engine(contract, Policy(mode="read_write"), connect=lambda *_: driver, settle=0.2)
+    e = Agent(contract, Policy(mode="read_write"), connect=lambda *_: driver, settle=0.2)
     assert e.call("fill_entry", {"name": 5, "dry_run": False})["success"]
 
 
@@ -196,7 +200,7 @@ def test_dates_never_reach_com_as_text():
 def test_status_explains_a_damaged_policy(contract, app, tmp_path):
     path = tmp_path / "policy.json"
     path.write_text('{"mode": "readwrite"}')
-    status = Engine(contract, path, connect=lambda *_: FakeDriver(app), settle=0.2).status()
+    status = Agent(contract, path, connect=lambda *_: FakeDriver(app), settle=0.2).status()
     assert status["error"] == "BAD_FILE" and "mode" in status["message"]
 
 
@@ -245,7 +249,7 @@ def test_a_crash_during_a_save_is_not_a_success(contract, app):
 
 
 def test_an_unwritable_log_does_not_make_a_done_save_look_failed(contract, app, tmp_path):
-    e = Engine(contract, Policy(mode="read_write"), tmp_path, connect=lambda *_: FakeDriver(app), settle=0.2)
+    e = Agent(contract, Policy(mode="read_write"), tmp_path, connect=lambda *_: FakeDriver(app), settle=0.2)
     result = e.call("entry_save", SAVE)
     assert result["success"] and "audit log" in result["audit_warning"]
 
@@ -266,7 +270,7 @@ def test_two_clients_open_in_two_windows_are_not_mixed_up(contract, app):
         return FakeDriver.windows(driver)[0]
 
     driver = Two(app)
-    e = Engine(contract, Policy(), connect=lambda *_: driver, settle=0.2)
+    e = Agent(contract, Policy(), connect=lambda *_: driver, settle=0.2)
     assert e.call("read_entry")["error"] == "ELEMENT_AMBIGUOUS"
     driver.twin = False
     assert e.call("read_entry")["success"]  # a floating toolbox is no reason to stop
@@ -292,7 +296,7 @@ def test_a_program_that_returns_to_its_last_focused_tab_is_kept_on_the_right_one
             super().focus(node)
 
     driver = Restoring(app)
-    e = Engine(contract, Policy(mode="read_write"), connect=lambda *_: driver, settle=0.2)
+    e = Agent(contract, Policy(mode="read_write"), connect=lambda *_: driver, settle=0.2)
     assert e.call("entry_save", {**SAVE, "name": "A Co"})["success"]
 
 
@@ -309,3 +313,44 @@ def test_the_programs_own_spelling_of_a_value_is_passed_back(contract, app):
     assert first["error"] == "READBACK_MISMATCH" and "Save" not in app.pressed
     assert first["context"] == {"field": "name", "now": "1,250.00"}
     assert e.call("entry_save", {**SAVE, "name": first["context"]["now"]})["success"]
+
+
+def test_a_write_names_the_window_it_is_for(contract, app):
+    e = Engine(contract, Policy(mode="read_write"), connect=lambda *_: FakeDriver(app), settle=0.2)
+    assert e.call("read_entry")["window"] == e.call("list_clients")["window"] == "Smith, John - Ledger"
+    refused = e.call("entry_save", SAVE)
+    assert refused["error"] == "WINDOW_NOT_CONFIRMED" and refused["context"]["window"] == "Smith, John - Ledger"
+
+    planned = e.call("entry_save", {"client_id": "A"})
+    app.title = "Jones, Mary - Ledger"  # someone opens another client before the agent goes on
+    call = {**SAVE, "expected_window": planned["window"]}
+    refused = e.call("entry_save", call)
+    assert refused["error"] == "WINDOW_NOT_CONFIRMED" and refused["context"]["window"] == "Jones, Mary - Ledger"
+    assert "txtClientId" not in app.values and "Save" not in app.pressed
+    assert e.call("entry_save", {**call, "dry_run": True})["error"] == "WINDOW_NOT_CONFIRMED"
+
+    app.title = "Smith, John - Ledger *"  # the same one, with something not saved yet
+    assert e.call("entry_save", call)["success"]
+
+
+def test_a_risky_command_names_its_window_too(contract, app):
+    allowed = Policy(mode="read_write", approved=["clients_delete_client"])
+    e = Engine(contract, allowed, connect=lambda *_: FakeDriver(app), settle=0.2)
+    assert e.call("clients_delete_client", {"dry_run": False})["error"] == "WINDOW_NOT_CONFIRMED"
+    wrong = {"dry_run": False, "expected_window": "Jones, Mary - Ledger"}
+    assert e.call("clients_delete_client", wrong)["error"] == "WINDOW_NOT_CONFIRMED" and "deleted" not in app.values
+
+
+def test_the_window_includes_what_is_open_inside_it(contract, app):
+    build = app.build
+    app.title = "Ledger"
+    app.build = lambda a: [*build(a), Node("Pane", children=[Node("Window", "Smith, John")])]
+    e = engine(contract, app)
+    assert e.call("read_entry")["window"] == "Ledger > Smith, John"
+    assert e.call("read_preferences")["window"] == "Ledger > Smith, John > Preferences"
+
+
+def test_the_audit_log_never_names_the_window(contract, app, tmp_path):
+    log = tmp_path / "audit.jsonl"
+    e = Agent(contract, Policy(mode="read_write"), audit=log, connect=lambda *_: FakeDriver(app), settle=0.2)
+    assert e.call("entry_save", SAVE)["success"] and "Smith" not in log.read_text()

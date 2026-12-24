@@ -176,7 +176,7 @@ class Contract(Model):
 
 
 class Policy(Model):
-    """The operator's decisions for one adapter. Read by the runtime on every call."""
+    """What the operator asks for. A person must confirm whatever goes beyond reading; see `runtime/grants.py`."""
 
     mode: Literal["read_only", "read_write"] = "read_only"
     approved: list[str] = Field(default=[], description="Destructive, external, session, unknown and SDK tools allowed")

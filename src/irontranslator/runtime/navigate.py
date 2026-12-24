@@ -9,7 +9,7 @@ from ..errors import IronError
 from ..identify import flatten, resolve
 from ..models import AppModel, Element, Step
 from ..pixels import seen_before
-from ..safety import SIGN_IN, clean
+from ..safety import SIGN_IN, clean, safe_to_open
 
 
 class Navigator:
@@ -21,6 +21,17 @@ class Navigator:
     @property
     def window(self) -> Node:
         return self.stack[-1]
+
+    def title(self) -> str:
+        """What is open, from the main window inwards. This is where programs name the client or the file."""
+        names = []
+        for window in self.stack:
+            root = self.driver.tree(window)
+            for n in [root, *(n for n in root.walk() if n.role == "Window")]:
+                name = n.name.replace("*", "").strip()  # an asterisk only means that something is not saved yet
+                if name and name not in names:
+                    names.append(name)
+        return " > ".join(names)
 
     def ready(self) -> Node:
         """The main window, once nothing is in front of it."""
@@ -86,7 +97,7 @@ class Navigator:
         tab that had the focus last whenever their window comes to the front."""
         for step in steps:
             element = self.elements[step.element]
-            if step.op == "select_tab":
+            if step.op == "select_tab" and element.role == "TabItem":
                 tab = self.find(element)
                 self.driver.select(tab)
                 if focus:
@@ -111,6 +122,11 @@ class Navigator:
             self.driver.invoke(self.find(element))
 
     def open_dialog(self, opener: Element) -> Node:
+        """Reading comes this way too, and needs no one's leave. So go by the wording that the program shows now, not by
+        what the contract says: a file can be edited. (A menu item is found by its exact wording.)"""
+        shown = opener.name if opener.role == "MenuItem" else self.find(opener).name
+        if opener.looks or not safe_to_open(shown):
+            raise IronError("UNSUPPORTED", f"'{opener.label}' does more than open a dialog.")
         before = {w.handle for w in self.driver.windows()}
         self.press(opener)
         window = poll(lambda: next((w for w in self.driver.windows() if w.handle not in before), None), self.settle)

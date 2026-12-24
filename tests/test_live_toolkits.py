@@ -7,12 +7,12 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from conftest import Agent
 from live import only_windows, running
 
 from irontranslator.explore.crawler import Explorer
 from irontranslator.mapping.build import build_contract
 from irontranslator.models import Policy
-from irontranslator.runtime.engine import Engine
 from irontranslator.verify.suite import verify
 
 pytestmark = [pytest.mark.live, only_windows]
@@ -33,7 +33,7 @@ def mapped(name, folder):
     with running(exe) as driver:
         contract = build_contract(Explorer(driver, identify(exe)).run())
         allowed = Policy(mode="read_write", approved=[c.id for c in contract.capabilities])
-        yield driver, contract, Engine(contract, allowed, connect=lambda *_: driver)
+        yield driver, contract, Agent(contract, allowed, connect=lambda *_: driver)
 
 
 @pytest.fixture(scope="module", params=["Grid", "Wpf"])

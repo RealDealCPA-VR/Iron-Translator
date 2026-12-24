@@ -27,7 +27,8 @@ a fix to the runtime reaches every adapter. `schemas/` has the JSON Schemas of t
 | `discover/` | PE and .NET metadata, COM registry and type libraries, ODBC, URL schemes, scripting hosts |
 | `explore/crawler.py` | Deterministic exploration. `vision.py` adds Claude for self-drawn areas |
 | `mapping/build.py` | Screens to tools. `enrich.py` improves the wording with Claude |
-| `runtime/engine.py` | One call: arguments, policy, version, window state, action, result |
+| `runtime/engine.py` | One call: arguments, policy, version, window, action, result |
+| `runtime/grants.py` | What a person has allowed, and the question that Windows asks |
 | `runtime/navigate.py` | Reach a screen and get back. Exploration and the runtime share it |
 | `runtime/server.py` | MCP over stdio |
 | `adapter/generate.py` | Writes the adapter folder |
@@ -74,6 +75,18 @@ depend on which tab was open.
 
 **An approval belongs to controls, not to a tool's name.** If any control the tool uses, or passes on its way, was
 re-matched in an update, the approval ends.
+
+**A write names its window.** The most costly mistake is a correct save to the wrong client. Every result carries the title
+of what is open, and a write must repeat it. The check happens once, before anything is typed. If someone switches clients
+after that, the fields no longer hold what was typed, and the second look at them stops the save.
+
+**policy.json asks; a person gives.** An agent with access to files could edit it. What counts is the part of it that was
+confirmed, kept under `HKEY_LOCAL_MACHINE`, where an ordinary program can read but not write. The question is shown by an
+elevated window, because Windows keeps ordinary programs from sending input to one. It runs PowerShell with an inline
+script, so none of our own files, which the user can change, runs elevated. The grant holds a hash of the contract:
+otherwise an agent could turn "delete" into "read" there. Reading needs no grant, so the way to a screen may only select tabs
+and open what the program itself labels "...". Being stricter needs nobody, but lasts only once it is confirmed.
+A server that runs as administrator could write there too, so do not run one that way.
 
 **Titles stay out of the map.** A window's title often names the open client, so screens take the name of the program or
 of the command that opened them. Recently opened files are left out of menus, and reports hold error codes, not messages.

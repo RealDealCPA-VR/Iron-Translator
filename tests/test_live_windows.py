@@ -2,12 +2,14 @@
 
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from live import only_windows, running
 
+from irontranslator.drivers.base import poll
 from irontranslator.errors import IronError
 from irontranslator.models import AppModel, Policy
 from irontranslator.runtime.engine import Engine
@@ -90,3 +92,47 @@ def test_a_program_that_closes_while_being_looked_for(monkeypatch):
     monkeypatch.setattr("psutil.process_iter", lambda *_: [listed])
     with pytest.raises(IronError, match="is not running"):
         UiaDriver.attach(sys.executable)
+
+
+@pytest.fixture
+def own_key():
+    """The same window and the same code, but kept under this user's settings, which are removed afterwards."""
+    import winreg
+
+    from irontranslator.runtime import grants
+
+    yield grants
+    for key in (grants.KEY, grants.KEY.rpartition("\\")[0]):
+        try:
+            winreg.DeleteKeyEx(winreg.HKEY_CURRENT_USER, key, winreg.KEY_WOW64_64KEY)
+        except FileNotFoundError:
+            pass
+
+
+@pytest.mark.parametrize("answer", ["Yes", "No"])
+def test_the_question_says_what_will_be_allowed(own_key, tmp_path, answer):
+    import psutil
+
+    from irontranslator.drivers.uia import UiaDriver
+    from irontranslator.identify import texts
+
+    folder = tmp_path / "Zo\u00eb's 100% ledger"
+    asked = Policy(mode="read_write", approved=["clients_delete_client"], blocked=["file_exit"])
+    grant = own_key.Grant(contract="new", policy=asked)
+
+    def box():
+        shells = (p for p in psutil.Process().children() if p.name() == "powershell.exe")
+        found = [d for p in shells if (d := UiaDriver(p.pid)).windows()]
+        return found[0] if found else None
+
+    with ThreadPoolExecutor(1) as pool:
+        said = pool.submit(own_key.confirm, folder, grant, "CurrentUser", "open")
+        driver = poll(box, 30)
+        window = driver.tree(driver.windows()[0])
+        shown = " ".join(texts(window))
+        assert str(folder).lower() in shown and "Change data: YES" in shown
+        assert "clients_delete_client" in shown and "file_exit" in shown
+        driver.invoke(next(n for n in window.walk() if n.role == "Button" and n.name.replace("&", "") == answer))
+        assert said.result(20) == (answer == "Yes")
+    assert own_key.read(folder, "HKEY_CURRENT_USER") == (grant if answer == "Yes" else None)
+    assert own_key.read(folder) is None  # what counts is kept elsewhere

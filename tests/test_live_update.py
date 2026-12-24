@@ -8,7 +8,7 @@ from live import install, iron, only_windows, running
 pytestmark = [pytest.mark.live, only_windows]
 
 
-def test_an_update_from_start_to_finish(tmp_path):
+def test_an_update_from_start_to_finish(tmp_path, person):
     exe, work, data = install(tmp_path, "v1"), tmp_path / "ws", str(tmp_path / "data")
     launch = ["--launch", "--arg=--data", f"--arg={data}"]
     done = iron("translate", exe, "--out", work, *launch)
@@ -16,7 +16,9 @@ def test_an_update_from_start_to_finish(tmp_path):
     assert iron("policy", work, "--mode", "read_write", "--approve", "reports_transmit_to_bank").exit_code == 0
 
     install(tmp_path, "v2")
-    save = json.dumps({"client_id": "NEW", "name": "New Co", "amount": "5", "dry_run": False})
+    save = json.dumps(
+        {"client_id": "NEW", "name": "New Co", "amount": "5", "dry_run": False, "expected_window": "Legacy Ledger"}
+    )
     with running(exe, "--data", data):
         refused = json.loads(iron("call", work, "entry_save", save).stdout)
         assert refused["error"] == "VERSION_CHANGED" and "2.0.0.0" in refused["message"]
@@ -30,7 +32,9 @@ def test_an_update_from_start_to_finish(tmp_path):
         assert json.loads((work / "contract.json").read_text(encoding="utf-8"))["revision"] == 1  # nothing applied yet
 
         accepted = iron("accept", work)
-        assert accepted.exit_code == 0, accepted.output
+        assert accepted.exit_code == 0 and "must be confirmed again" in accepted.output, accepted.output
+        assert json.loads(iron("call", work, "entry_save", save).stdout)["error"] == "READ_ONLY"
+        assert iron("policy", work, "--confirm").exit_code == 0
         verified = iron("verify", work)
         assert verified.exit_code == 0, verified.output
         result = json.loads(iron("call", work, "entry_save", save).stdout)  # the same call as before the update

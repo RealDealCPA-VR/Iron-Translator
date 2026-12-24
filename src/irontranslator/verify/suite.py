@@ -11,7 +11,7 @@ from pydantic import Field
 from ..drivers.base import Driver, Node
 from ..errors import IronError
 from ..identify import resolve
-from ..mapping.build import approval_needed, is_read
+from ..mapping.build import SWITCHES, approval_needed, is_read
 from ..models import Capability, Contract, Element, Model, Policy, Screen, now
 from ..runtime.engine import Engine
 from ..runtime.navigate import Navigator
@@ -218,13 +218,20 @@ def _check_dry_run(contract: Contract, engine: Engine, cap: Capability) -> str:
     before = _values(engine, contract, cap)
     if before is None:
         return "skip:no way to read the fields back"
-    args = {k: _sample(v, before.get(k)) for k, v in cap.input_schema["properties"].items() if k != "dry_run"}
+    args = {k: _sample(v, before.get(k)) for k, v in cap.input_schema["properties"].items() if k not in SWITCHES}
     result = engine.call(cap.id, args)
     assert result["success"], _why(result.get("error", ""), result.get("context", {}))
     after = _values(engine, contract, cap)
     changed = [k for k in before if before[k] != after[k]]
     assert not changed, f"The dry run changed {changed}."
     return f"planned {len(result['plan'])} step(s), changed nothing"
+
+
+def _write(engine: Engine, cap: Capability, args: dict[str, Any]) -> dict[str, Any]:
+    planned = engine.call(cap.id, args)
+    if not planned["success"]:
+        return planned
+    return engine.call(cap.id, {**args, "dry_run": False, "expected_window": planned["window"]})
 
 
 def _check_round_trip(contract: Contract, engine: Engine, cap: Capability) -> str:
@@ -234,8 +241,8 @@ def _check_round_trip(contract: Contract, engine: Engine, cap: Capability) -> st
     failed, picky = [], []
     try:
         for param, schema in cap.input_schema["properties"].items():
-            if param != "dry_run" and original[param] is not None:  # an in-between state could not be put back
-                result = engine.call(cap.id, {param: _sample(schema, original[param]), "dry_run": False})
+            if param not in SWITCHES and original[param] is not None:  # an in-between state could not be put back
+                result = _write(engine, cap, {param: _sample(schema, original[param])})
                 if result.get("error") == "READBACK_MISMATCH":
                     picky.append(param)  # it has a format of its own, and the runtime noticed: that is a pass
                 elif not result["success"]:
@@ -249,7 +256,7 @@ def _check_round_trip(contract: Contract, engine: Engine, cap: Capability) -> st
             and not (elements[s.element].options and original[s.param] not in elements[s.element].options)
         }
         for param, value in restore.items():  # one at a time, so one stubborn field does not strand the rest
-            engine.call(cap.id, {param: value, "dry_run": False})
+            _write(engine, cap, {param: value})
     after = _values(engine, contract, cap)
     unrestored = [k for k in original if original[k] != after[k]]
     assert not unrestored, f"Could not restore {unrestored}. Check these fields in the application."

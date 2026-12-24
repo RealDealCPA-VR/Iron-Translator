@@ -1,6 +1,6 @@
 {
   "additionalProperties": false,
-  "description": "The operator's decisions for one adapter. Read by the runtime on every call.",
+  "description": "What the operator asks for. A person must confirm whatever goes beyond reading; see `runtime/grants.py`.",
   "properties": {
     "mode": {
       "default": "read_only",
