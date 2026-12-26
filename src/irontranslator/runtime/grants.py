@@ -13,7 +13,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from ..models import Contract, Model, Policy
+from ..models import Contract, Model, Policy, load
 
 KEY = r"SOFTWARE\IronTranslator\Grants"
 
@@ -41,6 +41,13 @@ def limit(asked: Policy, grant: Grant | None, contract: str) -> Policy:
         launch_args=asked.launch_args if launch else [],
         allow_version_mismatch=asked.allow_version_mismatch and given.allow_version_mismatch,
     )
+
+
+def blocked(folder: Path) -> list[str]:
+    """Every tool blocked in this adapter folder, by policy.json or by what a person confirmed."""
+    file, grant = folder / "policy.json", read(folder)
+    asked = load(Policy, file).blocked if file.exists() else []
+    return sorted({*asked, *(grant.policy.blocked if grant else [])})
 
 
 def _name(folder: Path) -> str:

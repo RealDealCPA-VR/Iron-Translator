@@ -32,12 +32,13 @@ from pathlib import Path
 
 import pytest
 
-from irontranslator.models import Contract, Policy, load
+from irontranslator.models import Contract, load
+from irontranslator.runtime import grants
 from irontranslator.runtime.engine import windows_driver
 from irontranslator.verify.suite import verify
 
 CONTRACT = load(Contract, Path(__file__).parents[1] / "contract.json")
-BLOCKED = load(Policy, Path(__file__).parents[1] / "policy.json").blocked
+BLOCKED = grants.blocked(Path(__file__).parents[1])
 REPORT = verify(CONTRACT, windows_driver, live=os.environ.get("IRON_LIVE") == "1",
                 allow_writes=os.environ.get("IRON_WRITE") == "1", blocked=BLOCKED)
 

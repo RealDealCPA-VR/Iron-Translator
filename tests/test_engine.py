@@ -354,3 +354,13 @@ def test_the_audit_log_never_names_the_window(contract, app, tmp_path):
     log = tmp_path / "audit.jsonl"
     e = Agent(contract, Policy(mode="read_write"), audit=log, connect=lambda *_: FakeDriver(app), settle=0.2)
     assert e.call("entry_save", SAVE)["success"] and "Smith" not in log.read_text()
+
+
+def test_an_adapter_made_before_windows_were_named_can_still_write(contract, app):
+    """Its tools do not list expected_window, but every write needs it."""
+    for cap in contract.capabilities:
+        cap.input_schema.get("properties", {}).pop("expected_window", None)
+    e = Agent(contract, Policy(mode="read_write"), connect=lambda *_: FakeDriver(app), settle=0.2)
+    assert e.call("entry_save", SAVE)["success"]
+    assert e.call("entry_save", {**SAVE, "expected_window": 5})["error"] == "INVALID_ARGUMENTS"
+    assert e.call("read_entry", {"expected_window": "Jones, Mary - Ledger"})["error"] == "WINDOW_NOT_CONFIRMED"

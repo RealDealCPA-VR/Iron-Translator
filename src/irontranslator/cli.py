@@ -185,12 +185,14 @@ def _store(work: Path, contract: Contract) -> None:
 
 def _verify(work: Path, driver, allow_writes: bool) -> bool:
     from .adapter.generate import generate
+    from .runtime import grants
     from .verify.suite import quarantine
     from .verify.suite import verify as run
 
-    contract, policy_file = load(Contract, work / "contract.json"), work / "adapter" / "policy.json"
-    blocked = load(Policy, policy_file).blocked if policy_file.exists() else []
-    report = run(contract, lambda *_: driver, allow_writes, driver is not None, blocked=blocked)
+    contract = load(Contract, work / "contract.json")
+    report = run(
+        contract, lambda *_: driver, allow_writes, driver is not None, blocked=grants.blocked(work / "adapter")
+    )
     off = quarantine(contract, report)
     _store(work, contract)
     generate(contract, work / "adapter")
@@ -375,7 +377,7 @@ def policy(
         stricter = grants.limit(wanted, given, digest) == wanted
         if stricter:  # this needs nobody's leave
             save(wanted, folder / "policy.json")
-        if grant != given and (given or not stricter):
+        if grant != given and (given or wanted != Policy()):  # even a block alone, or an agent could lift it
             _say("Windows will now ask you to confirm.")
             if grants.confirm(folder, grant):
                 save(wanted, folder / "policy.json")

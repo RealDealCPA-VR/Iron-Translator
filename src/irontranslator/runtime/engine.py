@@ -163,11 +163,21 @@ class Engine:
         started, args = time.monotonic(), dict(arguments or {})
         cap = self.contract.capability(name)
         dry_run = bool(args.pop("dry_run", True)) if cap and not is_read(cap) else False
-        expected = args.pop("expected_window", None)
+        expected = args.pop("expected_window", None) if cap and cap.backend != "com" else None
         try:
             if cap is None:
                 raise IronError("UNKNOWN_CAPABILITY", f"There is no tool '{name}'.")
-            self._validate(cap, arguments or {})
+            # Not every contract lists expected_window: those made before it existed do not. It is checked here.
+            given = dict(arguments or {})
+            if cap.backend != "com":
+                given.pop("expected_window", None)
+            self._validate(cap, given)
+            if expected is not None and not isinstance(expected, str):
+                raise IronError(
+                    "INVALID_ARGUMENTS",
+                    "Some arguments are not valid.",
+                    problems=[{"field": "expected_window", "rule": "type", "expected": "string"}],
+                )
             self._gate(cap, dry_run)
             if cap.backend == "com":
                 result = self._com_call(cap, args, dry_run)

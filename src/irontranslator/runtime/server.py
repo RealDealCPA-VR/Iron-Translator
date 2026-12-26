@@ -16,7 +16,7 @@ from mcp.server.stdio import stdio_server
 from .. import __version__
 from ..errors import IronError
 from ..mapping.build import is_read
-from ..models import Capability, Contract, Policy, Risk, load
+from ..models import Capability, Contract, Risk, load
 from .engine import Engine
 
 STATUS = "adapter_status"
@@ -88,10 +88,10 @@ def make_server(engine: Engine) -> Server:
 
 
 def engine_for(adapter_dir: Path) -> Engine:
-    policy = adapter_dir / "policy.json"
+    # Always the file, even a missing one: a Policy object would be taken as it is, without what a person confirmed.
     return Engine(
         load(Contract, adapter_dir / "contract.json"),
-        policy if policy.exists() else Policy(),
+        adapter_dir / "policy.json",
         audit=adapter_dir / "logs" / "audit.jsonl",
     )
 

@@ -210,3 +210,21 @@ def test_only_a_dialogs_own_title_counts_as_a_risk(app, title, risk):
 def test_a_tab_may_count_what_is_on_it():
     tab = Element(key="k", screen="main", role="TabItem", name="Clients (3)", label="Clients (3)", automation_id="tabC")
     assert resolve(tab, Node("Window", children=[Node("TabItem", "Clients (4)", "tabC")])).name == "Clients (4)"
+
+
+def test_a_tree_is_let_go_as_soon_as_it_is_read():
+    """Letting go of a control can take a minute while its program does not answer. Waiting for Python's garbage
+    collector would make that happen at any later moment: during a freeze, say."""
+    import gc
+    import weakref
+
+    field = Node("Edit", "Amount")
+    root = Node("Window", "Ledger", children=[Node("Pane", children=[field, Node("Text", "Amount")])])
+    gc.disable()
+    try:
+        flatten(root)
+        held = weakref.ref(field)
+        del field, root
+        assert held() is None
+    finally:
+        gc.enable()

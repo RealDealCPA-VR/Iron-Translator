@@ -84,8 +84,11 @@ def test_switching_a_failing_tool_off_and_on_keeps_what_was_agreed(contract):
 
 
 def test_being_stricter_needs_nobody_but_lasts_only_once_confirmed(work, app, person):
-    iron("policy", work, "--block", DELETER)
-    assert person["asked"] == 0 and adapter(work, app).policy.blocked == [DELETER]
+    person["says"] = False
+    result = iron("policy", work, "--block", DELETER)
+    assert result.exit_code == 0 and "could undo it" in result.output
+    assert adapter(work, app).policy.blocked == [DELETER]
+    person["says"] = True
     iron("policy", work, "--mode", "read_write")
     save(Policy(mode="read_write"), work / "adapter" / "policy.json")  # an agent takes the block out again
     assert adapter(work, app).policy.blocked == [DELETER]
@@ -158,3 +161,34 @@ def test_a_reading_tool_cannot_be_turned_into_a_library_call(work, app, person):
     tool.backend, tool.com = "com", {"progid": "Scripting.FileSystemObject", "member": "GetTempName", "sha256": ""}
     save(contract, file)
     assert adapter(work, app).call("read_entry")["error"] == "NOT_APPROVED"
+
+
+def test_a_block_lasts_although_nothing_was_ever_allowed(work, app, person):
+    """Reading needs nobody's leave, so a block on a reading tool is all that keeps an agent from the data."""
+    assert iron("policy", work, "--block", "list_clients").exit_code == 0 and person["asked"] == 1
+    save(Policy(), work / "adapter" / "policy.json")  # an agent takes the block out again
+    assert adapter(work, app).call("list_clients")["error"] == "BLOCKED"
+
+
+def test_deleting_the_file_does_not_lift_a_block(work, app, person):
+    from irontranslator.runtime.server import engine_for
+
+    grants.confirm(work / "adapter", grants.Grant(contract="any", policy=Policy(blocked=["list_clients"])))
+    (work / "adapter" / "policy.json").unlink()
+    e = engine_for(work / "adapter")
+    e._connect = lambda *_: FakeDriver(app)
+    assert e.call("list_clients")["error"] == "BAD_FILE"
+
+
+def test_checking_the_tools_leaves_alone_what_a_person_blocked(work, app, person):
+    import runpy
+
+    from irontranslator.cli import _verify
+    from irontranslator.verify.suite import Report
+
+    grants.confirm(work / "adapter", grants.Grant(contract="any", policy=Policy(blocked=["fill_entry"])))
+    _verify(work, FakeDriver(app), True)
+    checked = load(Report, work / "reports" / "verification.json").checks
+    assert not [c.kind for c in checked if c.target == "fill_entry" and c.kind != "gate"]
+    generated = runpy.run_path(str(work / "adapter" / "tests" / "test_adapter.py"))
+    assert generated["BLOCKED"] == ["fill_entry"]

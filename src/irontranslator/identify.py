@@ -58,25 +58,7 @@ def unique(name: str, taken: Container[str], sep: str = "_") -> str:
 def flatten(root: Node) -> list[Flat]:
     flats: list[Flat] = []
     texts: list[Node] = []
-
-    def visit(node: Node, container: list[str], top: bool, tab: str = "") -> None:
-        if node.role in _SKIP:
-            return
-        if node.role == "Text":
-            if node.name != tab:
-                texts.append(node)
-            return
-        if node.role in MAPPED_ROLES:
-            flats.append(Flat(node, container))
-        if node.role in _LEAF:
-            return  # what is inside a table is the user's data; what is inside a field is plumbing
-        name = node.automation_id or node.name
-        inner = [*container, name] if node.role in CONTAINER_ROLES and name and not top else container
-        for child in node.children:
-            # WPF puts a tab's caption among its page's texts, where it would pass for the label of a field.
-            visit(child, inner, False, node.name if node.role == "TabItem" else "")
-
-    visit(root, [], True)
+    _visit(root, [], True, "", flats, texts)
     nearby = _nearby_labels([f.node for f in flats], texts)
     groups: dict[tuple, list[Flat]] = {}
     for f in flats:
@@ -86,6 +68,27 @@ def flatten(root: Node) -> list[Flat]:
         for i, f in enumerate(group):
             f.index, f.siblings = i, len(group)
     return flats
+
+
+def _visit(node: Node, container: list[str], top: bool, tab: str, flats: list[Flat], texts: list[Node]) -> None:
+    """Not a function inside `flatten`: one that calls itself is a reference cycle, and the tree it read, with its
+    controls, would then be let go only when Python's garbage collector runs. That can be during a freeze, when
+    letting go of a control takes a minute."""
+    if node.role in _SKIP:
+        return
+    if node.role == "Text":
+        if node.name != tab:
+            texts.append(node)
+        return
+    if node.role in MAPPED_ROLES:
+        flats.append(Flat(node, container))
+    if node.role in _LEAF:
+        return  # what is inside a table is the user's data; what is inside a field is plumbing
+    name = node.automation_id or node.name
+    inner = [*container, name] if node.role in CONTAINER_ROLES and name and not top else container
+    for child in node.children:
+        # WPF puts a tab's caption among its page's texts, where it would pass for the label of a field.
+        _visit(child, inner, False, node.name if node.role == "TabItem" else "", flats, texts)
 
 
 def _nearby_labels(nodes: list[Node], texts: list[Node]) -> dict[int, str]:

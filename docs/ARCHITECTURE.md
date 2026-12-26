@@ -85,8 +85,14 @@ confirmed, kept under `HKEY_LOCAL_MACHINE`, where an ordinary program can read b
 elevated window, because Windows keeps ordinary programs from sending input to one. It runs PowerShell with an inline
 script, so none of our own files, which the user can change, runs elevated. The grant holds a hash of the contract:
 otherwise an agent could turn "delete" into "read" there. Reading needs no grant, so the way to a screen may only select tabs
-and open what the program itself labels "...". Being stricter needs nobody, but lasts only once it is confirmed.
-A server that runs as administrator could write there too, so do not run one that way.
+and open what the program itself labels "...". Being stricter needs nobody, but lasts only once it is confirmed, so
+`iron policy` asks even for a block alone: reading needs no grant, so a block on a reading tool is all that keeps an agent
+from that data. Every part of the runtime reads both places, and a missing policy.json stops everything rather than
+counting as "nothing asked". A server that runs as administrator could write there too, so do not run one that way.
+
+**Controls are let go at once.** Letting go of a control can take a minute while its program does not answer. A function
+that calls itself from inside another is a reference cycle, and what it holds then waits for Python's garbage collector,
+which can run during a freeze. So the code that walks a tree of controls is a plain function.
 
 **Titles stay out of the map.** A window's title often names the open client, so screens take the name of the program or
 of the command that opened them. Recently opened files are left out of menus, and reports hold error codes, not messages.
